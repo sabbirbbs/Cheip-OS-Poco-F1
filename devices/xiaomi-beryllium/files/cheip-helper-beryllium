@@ -110,6 +110,7 @@ case "${1:-}" in
 					sed -i '/^\[properties\]/a persist.waydroid.multi_windows = true' "$C"
 					waydroid upgrade --offline >/dev/null 2>&1 || true
 				fi
+				sed -i '/^lxc\.hook\.post-stop = \/dev\/null$/d' /usr/lib/waydroid/data/configs/config_base /var/lib/waydroid/lxc/waydroid/config 2>/dev/null || true
 				exec systemctl start waydroid-container.service
 				;;
 			stop)

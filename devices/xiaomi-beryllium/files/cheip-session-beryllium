@@ -15,8 +15,19 @@ elif command -v dbus-daemon >/dev/null; then
 fi
 
 if command -v systemctl >/dev/null && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
-	systemctl --user start pipewire.service pulseaudio.service >/dev/null 2>&1 || true
+	systemctl --user start pipewire.service >/dev/null 2>&1 || true
+	if command -v pulseaudio >/dev/null && ! pulseaudio --check >/dev/null 2>&1; then
+		systemd-run --user --unit=cheip-pulseaudio pulseaudio --daemonize=no --exit-idle-time=-1 >/dev/null 2>&1 || \
+			pulseaudio --start --exit-idle-time=-1 >/dev/null 2>&1 || true
+	fi
+elif command -v pulseaudio >/dev/null && ! pulseaudio --check >/dev/null 2>&1; then
+	pulseaudio --start --exit-idle-time=-1 >/dev/null 2>&1 || true
 fi
+
+for _i in 1 2 3 4 5 6 7 8 9 10; do
+	[ -S "$XDG_RUNTIME_DIR/pulse/native" ] && break
+	sleep 0.5
+done
 
 if command -v pactl >/dev/null; then
 	(sleep 2; pactl set-card-profile alsa_card.platform-sound "Voice Call (Headphones, Mic, Speaker)" >/dev/null 2>&1 || true) &

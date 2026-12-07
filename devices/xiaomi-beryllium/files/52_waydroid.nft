@@ -1,0 +1,10 @@
+#!/usr/sbin/nft -f
+table inet filter {
+	chain input {
+		iifname "waydroid0" accept comment "Allow Waydroid DNS/DHCP and host traffic"
+	}
+	chain forward {
+		iifname "waydroid0" accept comment "Allow forwarding from Waydroid"
+		oifname "waydroid0" ct state {established, related} accept comment "Allow return traffic to Waydroid"
+	}
+}
