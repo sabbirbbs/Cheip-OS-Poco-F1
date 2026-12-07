@@ -852,6 +852,7 @@ pub fn radio(kind: &str, on: bool) {
             let gen = WWAN_RADIO_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             LAST_WWAN_TOGGLE.store(now_secs(), std::sync::atomic::Ordering::Relaxed);
             std::thread::spawn(move || {
+                helper(&["data-pref", if on { "1" } else { "0" }]);
                 run("nmcli", &["radio", "wwan", "on"]);
                 if WWAN_RADIO_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
                     return;

@@ -52,12 +52,45 @@ const STOP: &[(&str, &str)] = &[
     ("CS-Voice Capture Mixer SLIMBUS_0_TX", "0"),
 ];
 
-/// Card and device of the CS-Voice front end, from /proc/asound/pcm
-/// ("00-04: CS-Voice (*) :  : playback 1 : capture 1")
-pub fn voice_pcm(list: &str) -> Option<(u32, u32)> {
-    let line = list.lines().find(|l| l.contains("CS-Voice"))?;
+const BERYLLIUM_VOICE_ON: &[(&str, &str)] = &[
+    ("QUAT_MI2S_RX Voice Mixer VoiceMMode1", "1"),
+    ("VoiceMMode1 Capture Mixer SLIMBUS_0_TX", "1"),
+    ("AIF1_CAP Mixer SLIM TX7", "1"),
+    ("CDC_IF TX7 MUX", "DEC7"),
+    ("ADC MUX7", "AMIC"),
+    ("AMIC MUX7", "ADC3"),
+    ("DEC7 Volume", "84"),
+    ("ADC3 Volume", "16"),
+];
+const BERYLLIUM_MIC_ON: &[(&str, &str)] = &[("ADC MUX7", "AMIC"), ("AMIC MUX7", "ADC3")];
+const BERYLLIUM_MIC_OFF: &[(&str, &str)] = &[("AMIC MUX7", "ZERO"), ("ADC MUX7", "ZERO")];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VoiceKind {
+    CsVoice,
+    VoiceMMode,
+}
+
+fn voice_info_from(list: &str) -> Option<(u32, u32, VoiceKind)> {
+    let (line, kind) = list
+        .lines()
+        .find_map(|l| {
+            if l.contains("CS-Voice") {
+                Some((l, VoiceKind::CsVoice))
+            } else if l.contains("VoiceMMode1") {
+                Some((l, VoiceKind::VoiceMMode))
+            } else {
+                None
+            }
+        })?;
     let (c, d) = line.split(':').next()?.trim().split_once('-')?;
-    Some((c.parse().ok()?, d.parse().ok()?))
+    Some((c.parse().ok()?, d.parse().ok()?, kind))
+}
+
+/// Card and device of the voice front end, from /proc/asound/pcm
+/// ("00-04: CS-Voice (*) :  : playback 1 : capture 1" or "00-04: VoiceMMode1 (*) :  : playback 1 : capture 1")
+pub fn voice_pcm(list: &str) -> Option<(u32, u32)> {
+    voice_info_from(list).map(|(c, d, _)| (c, d))
 }
 
 fn cset(card: u32, list: &[(&str, &str)]) {
@@ -80,8 +113,8 @@ fn cset(card: u32, list: &[(&str, &str)]) {
     }
 }
 
-fn pcm() -> Option<(u32, u32)> {
-    voice_pcm(&std::fs::read_to_string("/proc/asound/pcm").ok()?)
+fn pcm() -> Option<(u32, u32, VoiceKind)> {
+    voice_info_from(&std::fs::read_to_string("/proc/asound/pcm").ok()?)
 }
 
 fn pa_route(speaker: bool) {
@@ -105,7 +138,7 @@ fn pa_mute(on: bool) {
 
 /// Call audio on, through the earpiece or the loudspeaker. Safe to call again.
 pub fn start(speaker: bool) {
-    let Some((card, dev)) = pcm() else {
+    let Some((card, dev, kind)) = pcm() else {
         pa_route(speaker);
         return;
     };
@@ -117,34 +150,57 @@ pub fn start(speaker: bool) {
             return;
         }
     }
-    cset(card, COMMON);
-    cset(card, MIC_ON);
-    cset(card, if speaker { EARPIECE_OFF } else { SPEAKER_OFF });
-    cset(card, if speaker { SPEAKER_ON } else { EARPIECE_ON });
+    match kind {
+        VoiceKind::CsVoice => {
+            cset(card, COMMON);
+            cset(card, MIC_ON);
+            cset(card, if speaker { EARPIECE_OFF } else { SPEAKER_OFF });
+            cset(card, if speaker { SPEAKER_ON } else { EARPIECE_ON });
+        }
+        VoiceKind::VoiceMMode => {
+            pa_route(speaker);
+            pa_mute(false);
+            cset(card, BERYLLIUM_VOICE_ON);
+        }
+    }
     *h = Command::new("/usr/libexec/cheip-voice").arg(format!("hw:{card},{dev}")).spawn().ok();
 }
 
 /// Earpiece or loudspeaker during the call
 pub fn route(speaker: bool) {
-    let Some((card, _)) = pcm() else {
+    let Some((card, _, kind)) = pcm() else {
         pa_route(speaker);
         return;
     };
-    if speaker {
-        cset(card, EARPIECE_OFF);
-        cset(card, SPEAKER_ON);
-    } else {
-        cset(card, SPEAKER_OFF);
-        cset(card, EARPIECE_ON);
+    match kind {
+        VoiceKind::CsVoice => {
+            if speaker {
+                cset(card, EARPIECE_OFF);
+                cset(card, SPEAKER_ON);
+            } else {
+                cset(card, SPEAKER_OFF);
+                cset(card, EARPIECE_ON);
+            }
+        }
+        VoiceKind::VoiceMMode => {
+            pa_route(speaker);
+            cset(card, BERYLLIUM_VOICE_ON);
+        }
     }
 }
 
 pub fn mute(on: bool) {
-    let Some((card, _)) = pcm() else {
+    let Some((card, _, kind)) = pcm() else {
         pa_mute(on);
         return;
     };
-    cset(card, if on { MIC_OFF } else { MIC_ON });
+    match kind {
+        VoiceKind::CsVoice => cset(card, if on { MIC_OFF } else { MIC_ON }),
+        VoiceKind::VoiceMMode => {
+            pa_mute(on);
+            cset(card, if on { BERYLLIUM_MIC_OFF } else { BERYLLIUM_MIC_ON });
+        }
+    }
 }
 
 pub fn stop() {
@@ -152,15 +208,23 @@ pub fn stop() {
         let _ = c.kill();
         let _ = c.wait();
     }
-    let Some((card, _)) = pcm() else {
+    let Some((card, _, kind)) = pcm() else {
         pa_mute(false);
         pa_route(true);
         return;
     };
-    cset(card, STOP);
-    cset(card, EARPIECE_OFF);
-    cset(card, SPEAKER_OFF);
-    cset(card, MIC_OFF);
+    match kind {
+        VoiceKind::CsVoice => {
+            cset(card, STOP);
+            cset(card, EARPIECE_OFF);
+            cset(card, SPEAKER_OFF);
+            cset(card, MIC_OFF);
+        }
+        VoiceKind::VoiceMMode => {
+            pa_mute(false);
+            pa_route(true);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -171,6 +235,8 @@ mod tests {
     fn finds_voice_pcm() {
         let l = "00-00: MultiMedia1 (*) :  : playback 1\n00-01: MultiMedia2 (*) :  : capture 1\n00-04: CS-Voice (*) :  : playback 1 : capture 1\n";
         assert_eq!(voice_pcm(l), Some((0, 4)));
+        let b = "00-00: MultiMedia1 (*) :  : playback 1 : capture 1\n00-04: VoiceMMode1 (*) :  : playback 1 : capture 1\n";
+        assert_eq!(voice_pcm(b), Some((0, 4)));
         assert_eq!(voice_pcm("00-00: MultiMedia1 (*) :  : playback 1\n"), None);
     }
 }

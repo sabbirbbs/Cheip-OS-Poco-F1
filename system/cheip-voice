@@ -28,6 +28,10 @@ for stream in (0, 1):  # playback (downlink), capture (uplink)
                                     1, 8000, 0, 500000)
     if err:
         print(f"cheip-voice: params {stream}: {err}", file=sys.stderr)
+    if stream == 1:
+        err = asound.snd_pcm_start(h)
+        if err:
+            print(f"cheip-voice: start {stream}: {err}", file=sys.stderr)
     held.append(h)
 
 if not held:

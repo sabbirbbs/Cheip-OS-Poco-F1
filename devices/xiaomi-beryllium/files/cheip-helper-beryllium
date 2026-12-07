@@ -74,27 +74,92 @@ case "${1:-}" in
 		printf '%s\n' "$ERR" >&2
 		exit 1
 		;;
+	data-pref)
+		case "${2:-}" in
+			0|1)
+				mkdir -p /var/lib/cheip
+				printf '%s\n' "${2}" > /var/lib/cheip/data-enabled
+				if [ "${2}" = "0" ]; then
+					for c in Teletalk Grameenphone "Mobile data"; do
+						nmcli connection modify "$c" connection.autoconnect no >/dev/null 2>&1 || true
+						nmcli connection down "$c" >/dev/null 2>&1 || true
+					done
+				else
+					SLOT=$(sed -n 's/^ACTIVE_SLOT=\([12]\)$/\1/p' /etc/default/sim-slot 2>/dev/null | head -n1)
+					if [ "$SLOT" = "1" ]; then
+						nmcli connection modify Grameenphone connection.autoconnect no >/dev/null 2>&1 || true
+						nmcli connection modify Teletalk connection.autoconnect yes >/dev/null 2>&1 || true
+					elif [ "$SLOT" = "2" ]; then
+						nmcli connection modify Teletalk connection.autoconnect no >/dev/null 2>&1 || true
+						nmcli connection modify Grameenphone connection.autoconnect yes >/dev/null 2>&1 || true
+					fi
+				fi
+				exit 0
+				;;
+			*) echo "usage: data-pref 0|1" >&2; exit 2 ;;
+		esac
+		;;
 	switch-sim)
 		case "${2:-}" in
 			1|2)
-				nmcli radio wwan on >/dev/null 2>&1 || true
-				if [ -x /usr/local/bin/switch-sim ]; then
-					/usr/local/bin/switch-sim "${2}" || true
-				else
-					systemctl stop ModemManager >/dev/null 2>&1 || true
-					qmicli --silent -pd qrtr://0 --uim-switch-slot="${2}" >/dev/null 2>&1 || true
-					qmicli --silent -pd qrtr://0 --uim-sim-power-on=1 >/dev/null 2>&1 || true
-					sleep 2
-					mkdir -p /etc/default
-					echo "ACTIVE_SLOT=${2}" > /etc/default/sim-slot
-					systemctl start ModemManager >/dev/null 2>&1 || true
-				fi
-				mmcli -m any -e >/dev/null 2>&1 || true
-				sleep 2
+				DATA_ENABLED=$(cat /var/lib/cheip/data-enabled 2>/dev/null || echo 0)
 				if [ "${2}" = "1" ]; then
-					nmcli connection up Teletalk >/dev/null 2>&1 || nmcli connection up "Mobile data" >/dev/null 2>&1 || true
+					CARRIER_NAME="Teletalk"
+					OTHER_NAME="Grameenphone"
 				else
-					nmcli connection up Grameenphone >/dev/null 2>&1 || nmcli connection up "Mobile data" >/dev/null 2>&1 || true
+					CARRIER_NAME="Grameenphone"
+					OTHER_NAME="Teletalk"
+				fi
+				nmcli radio wwan on >/dev/null 2>&1 || true
+				nmcli connection down "$OTHER_NAME" >/dev/null 2>&1 || true
+				nmcli connection modify "$OTHER_NAME" connection.autoconnect no >/dev/null 2>&1 || true
+				if [ "$DATA_ENABLED" = "1" ]; then
+					nmcli connection modify "$CARRIER_NAME" connection.autoconnect yes >/dev/null 2>&1 || true
+				else
+					nmcli connection down "$CARRIER_NAME" >/dev/null 2>&1 || true
+					nmcli connection down "Mobile data" >/dev/null 2>&1 || true
+					nmcli connection modify "$CARRIER_NAME" connection.autoconnect no >/dev/null 2>&1 || true
+					nmcli connection modify "Mobile data" connection.autoconnect no >/dev/null 2>&1 || true
+				fi
+				systemctl stop ModemManager >/dev/null 2>&1 || true
+				qmicli --silent -pd qrtr://0 --uim-change-provisioning-session="activate=no,session-type=primary-gw-provisioning" >/dev/null 2>&1 || true
+				qmicli --silent -pd qrtr://0 --uim-switch-slot="${2}" >/dev/null 2>&1 || true
+				qmicli --silent -pd qrtr://0 --uim-sim-power-on=1 >/dev/null 2>&1 || true
+				sleep 2
+				mkdir -p /etc/default
+				echo "ACTIVE_SLOT=${2}" > /etc/default/sim-slot
+				QMI_CARDS=$(qmicli --silent -pd qrtr://0 --uim-get-card-status 2>/dev/null || true)
+				count=0
+				while ! printf "%s" "$QMI_CARDS" | grep -A3 "Slot \[1\]" | grep -Fq "Card state: 'present'" && [ "$count" -lt 15 ]; do
+					sleep 1
+					count=$((count + 1))
+					QMI_CARDS=$(qmicli --silent -pd qrtr://0 --uim-get-card-status 2>/dev/null || true)
+				done
+				AID=$(printf "%s" "$QMI_CARDS" | grep -A15 "Slot \[1\]" | grep "usim (2)" -m1 -A3 | tail -n1 | awk '{print $1}')
+				[ -n "$AID" ] || AID=$(printf "%s" "$QMI_CARDS" | grep "usim (2)" -m1 -A3 | tail -n1 | awk '{print $1}')
+				if [ -n "$AID" ]; then
+					qmicli --silent -pd qrtr://0 --uim-change-provisioning-session="slot=1,activate=yes,session-type=primary-gw-provisioning,aid=$AID" >/dev/null 2>&1 || true
+				fi
+				systemctl start ModemManager >/dev/null 2>&1 || true
+				count=0
+				while [ "$count" -lt 25 ]; do
+					MID=$(mmcli -L 2>/dev/null | grep -o '/Modem/[0-9]*' | head -n1 | cut -d/ -f3 || true)
+					if [ -n "$MID" ]; then
+						STATE=$(mmcli -m "$MID" --output-keyvalue 2>/dev/null | grep "modem.generic.state" | awk '{print $3}' || true)
+						if [ "$STATE" = "registered" ] || [ "$STATE" = "connected" ]; then
+							break
+						fi
+					fi
+					sleep 1
+					count=$((count + 1))
+				done
+				mmcli -m any -e >/dev/null 2>&1 || true
+				if [ "$DATA_ENABLED" = "1" ]; then
+					sleep 1
+					nmcli connection up "$CARRIER_NAME" >/dev/null 2>&1 || nmcli connection up "Mobile data" >/dev/null 2>&1 || true
+				else
+					nmcli connection down "$CARRIER_NAME" >/dev/null 2>&1 || true
+					nmcli connection down "Mobile data" >/dev/null 2>&1 || true
 				fi
 				exit 0
 				;;
