@@ -243,6 +243,7 @@ export global Sys {
     callback android-toggle();
     in property <bool> android-warm: false;
     callback android-warm-set(bool);
+    callback open-android-settings();
 }
 
 export struct WlLayer { x: length, y: length, w: length, h: length, img: image }

@@ -764,6 +764,14 @@ export component SettingsApp inherits Rectangle {
             on: Sys.android-warm;
             toggled(v) => { Sys.android-warm-set(v); }
         }
+        if Sys.android-ready: Rectangle { height: 12px; }
+        if Sys.android-ready: MainRow {
+            first: true; last: true;
+            icon: Icons.app-settings; hue: 0;
+            label: "Android settings";
+            detail: "App permissions, install unknown apps, storage";
+            clicked => { Sys.open-android-settings(); }
+        }
     }
 
     Page {

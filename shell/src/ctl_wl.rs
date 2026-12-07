@@ -29,6 +29,7 @@ struct Wl {
     pending: Option<String>,
     shown: Option<u32>,
     android_shown: bool,
+    android_stack: Vec<u32>,
 }
 
 thread_local! {
@@ -434,14 +435,19 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                     .or_else(|| if lower.is_empty() { PRELOAD.lock().ok().and_then(|mut p| p.take()).map(|a| a.to_string()) } else { None })
                     .or_else(|| w.pending.clone().filter(|p| lower.is_empty() || !p.contains('.') || lower.contains(&p.to_lowercase())));
                 if let Some(app) = app {
-                    if !w.windows.contains_key(&app) {
+                    if lower.starts_with("waydroid.") || !w.windows.contains_key(&app) {
                         w.windows.insert(app.clone(), id);
                     }
                     if w.pending.as_deref() == Some(app.as_str()) {
                         w.pending = None;
                         WAITING.set(None);
                     }
-                    if g.get_app_open() && g.get_app_id().as_str() == app {
+                    if g.get_app_open() && (g.get_app_id().as_str() == app || (w.android_shown && lower.starts_with("waydroid."))) {
+                        if let Some(prev) = w.shown {
+                            if prev != id && !w.android_stack.contains(&prev) {
+                                w.android_stack.push(prev);
+                            }
+                        }
                         w.shown = Some(id);
                         show = true;
                     }
@@ -639,15 +645,26 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
         }
         ToUi::Closed { id } => {
             let mut was_shown = false;
+            let mut restore: Option<u32> = None;
             WL.with(|w| {
                 let mut w = w.borrow_mut();
                 w.windows.retain(|_, v| *v != id);
+                w.android_stack.retain(|v| *v != id);
                 if w.shown == Some(id) {
+                    while let Some(prev) = w.android_stack.pop() {
+                        if w.windows.values().any(|v| *v == prev) {
+                            w.shown = Some(prev);
+                            restore = Some(prev);
+                            return;
+                        }
+                    }
                     w.shown = None;
                     was_shown = true;
                 }
             });
-            if was_shown {
+            if let Some(prev) = restore {
+                send(ToWl::Show(Some(prev)));
+            } else if was_shown {
                 g.set_wl_has_frame(false);
                 if g.get_app_open() {
                     g.invoke_close_app();
@@ -693,7 +710,11 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
     g.set_wl_app(true);
     g.set_wl_has_frame(false);
     g.set_wl_status(if android && !android_session() { "Starting Android. The first time today takes a minute or two".into() } else { "Opening…".into() });
-    WL.with(|w| w.borrow_mut().android_shown = android);
+    WL.with(|w| {
+        let mut w = w.borrow_mut();
+        w.android_shown = android;
+        w.android_stack.clear();
+    });
     ANDROID_SHOWN.store(android, std::sync::atomic::Ordering::Relaxed);
     g.set_wl_kb(false);
     let (win, socket) = WL.with(|w| {
@@ -880,8 +901,7 @@ fn gpu_free_mb() -> Option<u64> {
                 .find_map(|a| a.strip_prefix("msm.vram="))
                 .and_then(|v| v.trim_end_matches(['m', 'M']).parse::<u64>().ok())
         })
-        .or_else(|| std::fs::read_to_string("/run/cheip-vram").ok().and_then(|v| v.trim().parse::<u64>().ok()))
-        .unwrap_or(64);
+        .or_else(|| std::fs::read_to_string("/run/cheip-vram").ok().and_then(|v| v.trim().parse::<u64>().ok()))?;
     let used_mb = std::fs::read_dir("/sys/kernel/debug/dri")
         .ok()
         .and_then(|rd| {
@@ -1167,7 +1187,11 @@ pub fn hide(ui: &AppWindow) {
         // opened, none kept awake): Android freezes, no CPU and its memory
         // free to go to swap. It never did before: Android kept running
         // behind the browser and the native apps (04/12)
-        WL.with(|w| w.borrow_mut().android_shown = false);
+        WL.with(|w| {
+            let mut w = w.borrow_mut();
+            w.android_shown = false;
+            w.android_stack.clear();
+        });
         ANDROID_SHOWN.store(false, Ordering::Relaxed);
         let kept = crate::controller::kept_android();
         // its apps stop first: each one held its own graphics buffers, and a
@@ -1180,8 +1204,8 @@ pub fn hide(ui: &AppWindow) {
             std::thread::sleep(std::time::Duration::from_secs(8));
             if !ANDROID_SHOWN.load(Ordering::Relaxed) && !android_pending() && android_session() && !ANDROID_FROZEN.load(Ordering::Relaxed) {
                 // the apps stay (frozen with Android, back as they were) unless
-                // graphics memory is short: then they stop and free it
-                let short = gpu_free_mb().map(|f| f < 40).unwrap_or(true);
+                // graphics memory (or RAM on unified-memory devices) is short
+                let short = gpu_free_mb().map(|f| f < 40).unwrap_or_else(|| mem_available_mb() < 350);
                 let apps = if short { apps } else { Vec::new() };
                 for p in &apps {
                     crate::system::helper(&["android", "force-stop", p]);
