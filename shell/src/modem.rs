@@ -12,12 +12,59 @@ fn mmcli(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// Decode GLib g_strescape C-style octal bytes (\NNN) and escapes from `mmcli -K`.
+pub fn unescape_mmcli(s: &str) -> String {
+    if !s.contains('\\') {
+        return s.to_string();
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            if i + 3 < b.len()
+                && (b'0'..=b'7').contains(&b[i + 1])
+                && (b'0'..=b'7').contains(&b[i + 2])
+                && (b'0'..=b'7').contains(&b[i + 3])
+            {
+                let val = ((b[i + 1] - b'0') as u16) * 64
+                    + ((b[i + 2] - b'0') as u16) * 8
+                    + ((b[i + 3] - b'0') as u16);
+                if val <= 255 {
+                    out.push(val as u8);
+                    i += 4;
+                    continue;
+                }
+            }
+            match b[i + 1] {
+                b'n' => out.push(b'\n'),
+                b'r' => out.push(b'\r'),
+                b't' => out.push(b'\t'),
+                b'b' => out.push(0x08),
+                b'f' => out.push(0x0c),
+                b'v' => out.push(0x0b),
+                b'\\' => out.push(b'\\'),
+                b'"' => out.push(b'"'),
+                other => {
+                    out.push(b'\\');
+                    out.push(other);
+                }
+            }
+            i += 2;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Output "chiave : valore" di mmcli -K
 pub fn parse_kv(s: &str) -> HashMap<String, String> {
     s.lines()
         .filter_map(|l| {
             let (k, v) = l.split_once(" : ")?;
-            Some((k.trim().to_string(), v.trim().to_string()))
+            Some((k.trim().to_string(), unescape_mmcli(v.trim())))
         })
         .collect()
 }
@@ -469,5 +516,13 @@ mod apn_tests {
         assert_eq!(super::apn_in(xml, "222", "01").as_deref(), Some("ibox.tim.it"));
         assert_eq!(super::apn_in(xml, "222", "50").as_deref(), Some("iliad"));
         assert_eq!(super::apn_in(xml, "222", "99"), None);
+    }
+
+    #[test]
+    fn parse_kv_decodes_bengali_octal_and_escapes() {
+        let raw = "sms.content.number : Teletalk\nsms.content.text   : Unlimited_Data \\340\\246\\205\\340\\246\\254\\nLine2\\\\end\n";
+        let kv = super::parse_kv(raw);
+        assert_eq!(kv.get("sms.content.number").map(String::as_str), Some("Teletalk"));
+        assert_eq!(kv.get("sms.content.text").map(String::as_str), Some("Unlimited_Data অব\nLine2\\end"));
     }
 }

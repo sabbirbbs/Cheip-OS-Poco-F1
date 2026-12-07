@@ -1200,16 +1200,33 @@ pub fn wifi_autoconnect() {
     }
 }
 
-/// A fresh scan only while not connected: the Lumia firmware cannot scan
-/// off channel while associated (that hung the whole phone), so when
-/// connected the list is NetworkManager's last one
-pub fn wifi_scan() -> Vec<WifiNet> {
-    let rescan = if wifi_connected() { "no" } else { "yes" };
+fn wifi_list_cached() -> Vec<WifiNet> {
     Command::new("nmcli")
-        .args(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", rescan])
+        .args(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "no"])
         .output()
         .map(|o| parse_wifi(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default()
+}
+
+/// Read Wi-Fi networks; triggers a rescan when not connected.
+pub fn wifi_scan() -> Vec<WifiNet> {
+    if !wifi_connected() {
+        let _ = Command::new("nmcli").args(["dev", "wifi", "rescan"]).output();
+    }
+    wifi_list_cached()
+}
+
+/// Active Wi-Fi scan for Settings UI (skips off-channel rescan only on Lumia while connected).
+pub fn wifi_rescan() -> Vec<WifiNet> {
+    let lumia = fs::read_to_string("/sys/firmware/devicetree/base/compatible")
+        .map(|c| c.contains("lumia"))
+        .unwrap_or(false);
+    if !(lumia && wifi_connected()) {
+        if Command::new("nmcli").args(["dev", "wifi", "rescan"]).output().map(|o| o.status.success()).unwrap_or(false) {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+        }
+    }
+    wifi_list_cached()
 }
 
 pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {

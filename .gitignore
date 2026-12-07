@@ -2,6 +2,7 @@ shell/target/
 *.rsa
 !keys/*.rsa.pub
 dist-*
+.build/
 ota/
 out/
 web-demo/pkg/

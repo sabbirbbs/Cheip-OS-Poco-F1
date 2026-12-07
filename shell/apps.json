@@ -16,5 +16,7 @@
   "weather": {"version": "1.1", "about": "Forecast by the hour and for the week, in any city.", "new": "Units can be changed here."},
   "music": {"version": "1.0", "about": "Every song on the phone, shuffle and a full player.", "new": "First version."},
   "radio": {"version": "1.0", "about": "Live radio from all over the world and podcasts, played in the background.", "new": "First version."},
-  "mail": {"version": "1.0", "about": "Your mailbox: Gmail, iCloud, Yahoo, Libero and any IMAP mailbox. It talks only to your mail server, only while it is open.", "new": "First version."}
+  "mail": {"version": "1.0", "about": "Your mailbox: Gmail, iCloud, Yahoo, Libero and any IMAP mailbox. It talks only to your mail server, only while it is open.", "new": "First version."},
+  "sim-teletalk": {"version": "1.0", "about": "Switch active modem slot to Teletalk (SIM 1).", "new": "First version."},
+  "sim-grameenphone": {"version": "1.0", "about": "Switch active modem slot to Grameenphone (SIM 2).", "new": "First version."}
 }

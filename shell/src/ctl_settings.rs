@@ -10,23 +10,40 @@ fn wifi_rows(v: Vec<sys::WifiNet>) -> Vec<WifiRow> {
     v.into_iter().map(|n| WifiRow { ssid: n.ssid.into(), signal: n.signal, secure: n.secure, active: n.active }).collect()
 }
 
+static WIFI_SCAN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn scan(ui: &AppWindow, msg: Option<String>) {
+    let gen = WIFI_SCAN_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let s = ui.global::<Settings>();
     s.set_wifi_busy(true);
     s.set_wifi_msg("".into());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        // just switched on, the radio needs a few seconds before it sees
-        // anything: the wheel keeps turning while it tries again
-        let mut nets = sys::wifi_scan();
-        for _ in 0..3 {
-            if !nets.is_empty() {
+        // If Wi-Fi was just toggled on, wait briefly for nmcli radio wifi on to finish.
+        for _ in 0..16 {
+            if WIFI_SCAN_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen || sys::wifi_on() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            nets = sys::wifi_scan();
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let mut nets = if sys::wifi_on() { sys::wifi_rescan() } else { Vec::new() };
+        for _ in 0..3 {
+            if WIFI_SCAN_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                return;
+            }
+            if !sys::wifi_on() || nets.len() > 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            nets = sys::wifi_rescan();
+        }
+        if WIFI_SCAN_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+            return;
         }
         let _ = slint::invoke_from_event_loop(move || {
+            if WIFI_SCAN_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                return;
+            }
             let Some(ui) = weak.upgrade() else { return };
             let s = ui.global::<Settings>();
             s.set_wifi_busy(false);
@@ -906,7 +923,7 @@ fn show(ui: &AppWindow, st: &State) {
             }
             if st.live {
                 match p.as_str() {
-                    "wifi" => scan(ui, None),
+                    "wifi" => if sys::wifi_on() { scan(ui, None); },
                     "storage" => storage_scan(ui, st),
                     _ => {}
                 }
@@ -1437,8 +1454,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         }
     });
     s.on_wifi_scan(with!(ui, st, |ui, s| {
-        // one search at a time: the wheel is already turning
-        if s.live && !ui.global::<Settings>().get_wifi_busy() {
+        if s.live {
             scan(&ui, None);
         }
     }));

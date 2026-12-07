@@ -211,12 +211,25 @@ pub fn move_item(list: &mut Vec<String>, from: usize, to: usize) {
 
 /// Confronto numeri ignorando spazi e prefisso internazionale italiano
 pub fn same_number(a: &str, b: &str) -> bool {
+    let (ta, tb) = (a.trim(), b.trim());
+    if ta.is_empty() || tb.is_empty() {
+        return false;
+    }
+    if ta.chars().any(|c| c.is_ascii_alphabetic()) || tb.chars().any(|c| c.is_ascii_alphabetic()) {
+        return ta.eq_ignore_ascii_case(tb);
+    }
     let norm = |s: &str| {
         let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+        if let Some(r) = d.strip_prefix("00880").or_else(|| d.strip_prefix("880")).filter(|r| r.len() >= 10) {
+            return if r.starts_with('0') { r.to_string() } else { format!("0{r}") };
+        }
         d.strip_prefix("0039").or_else(|| d.strip_prefix("39").filter(|r| r.len() >= 9)).unwrap_or(&d).to_string()
     };
-    let (x, y) = (norm(a), norm(b));
-    !x.is_empty() && x == y
+    let (x, y) = (norm(ta), norm(tb));
+    if x.is_empty() || y.is_empty() {
+        return ta == tb;
+    }
+    x == y
 }
 
 pub struct Store {
@@ -642,6 +655,14 @@ mod tests {
         assert_eq!(t[0].2, 1, "un non letto");
         assert_eq!(s.conversation("3331234567").len(), 2);
         assert_eq!(s.threads()[0].2, 0, "letti dopo l'apertura");
+
+        // Alphanumeric sender IDs (e.g. Teletalk, bKash) and +880 numbers
+        assert!(same_number("Teletalk", "teletalk"));
+        assert!(!same_number("Teletalk", "Grameenphone"));
+        assert!(same_number("+8801712345678", "01712345678"));
+        assert!(same_number("00880 1712-345678", "01712345678"));
+        assert!(s.add_message(m("Teletalk", "হ্যালো বাংলা", 30, false)));
+        assert_eq!(s.conversation("Teletalk").len(), 1);
     }
 
     #[test]
