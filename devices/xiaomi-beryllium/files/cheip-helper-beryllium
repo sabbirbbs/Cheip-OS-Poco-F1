@@ -116,7 +116,7 @@ case "${1:-}" in
 							vendor) J=https://ota.waydro.id/vendor/waydroid_arm64/MAINLINE.json ;;
 						esac
 						[ -s "$I/$kind.img" ] && [ -e "$C/$kind.done" ] && continue
-						set -- $(wget -qO- "$J" | python3 -c 'import json,sys; r=json.load(sys.stdin)["response"][-1]; print(r["url"], r["id"])' 2>/dev/null)
+						set -- $(wget -qO- "$J" | python3 -c 'import json,sys; r=json.load(sys.stdin)["response"][0]; print(r["url"], r["id"])' 2>/dev/null)
 						U=${1:-}; H=${2:-}; F=$C/$kind.zip
 						[ -n "$U" ] || { echo "no OTA info for $kind" >> "$P.log"; rc=1; break; }
 						T=$(wget --spider -S "$U" 2>&1 | sed -n 's/.*Content-Length: *\([0-9]*\).*/\1/p' | tail -n 1)
