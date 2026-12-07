@@ -113,6 +113,23 @@ pub fn ensure_android() {
         return;
     }
     let Some(socket) = SOCKET.lock().ok().and_then(|s| s.clone()) else { return };
+    if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
+        let pdir = std::path::Path::new(&xdg).join("pulse");
+        let psock = pdir.join("native");
+        if !psock.exists() {
+            let _ = std::process::Command::new("pulseaudio").args(["--start", "--exit-idle-time=-1"]).output();
+            for _ in 0..8 {
+                if psock.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            if !psock.exists() {
+                let _ = std::fs::create_dir_all(&pdir);
+                let _ = std::fs::File::create(&psock);
+            }
+        }
+    }
     crate::system::helper(&["android", "start"]);
     // its output kept for the phone report (Android not starting is hard
     // to see otherwise)
@@ -736,6 +753,11 @@ thread_local! {
 
 /// Android frozen (lxc freezer): no CPU at all, memory free to go to swap
 static ANDROID_FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ANDROID_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_android_busy(busy: bool) {
+    ANDROID_BUSY.store(busy, Ordering::Relaxed);
+}
 
 fn android_freeze(freeze: bool) {
     ANDROID_FROZEN.store(freeze, Ordering::Relaxed);
@@ -750,12 +772,12 @@ fn android_sleep_empty() {
     // an Android app opened again while this was on its way (closing apps
     // takes seconds): Android stays awake. It froze under a reopened NewPipe,
     // which showed its first screen and never answered a touch (05/12)
-    if ANDROID_SHOWN.load(Ordering::Relaxed) || android_pending() {
+    if ANDROID_SHOWN.load(Ordering::Relaxed) || android_pending() || ANDROID_BUSY.load(Ordering::Relaxed) {
         return;
     }
     ANDROID_FROZEN.store(true, Ordering::Relaxed);
     crate::system::helper(&["android", "freeze"]);
-    if ANDROID_SHOWN.load(Ordering::Relaxed) || android_pending() {
+    if ANDROID_SHOWN.load(Ordering::Relaxed) || android_pending() || ANDROID_BUSY.load(Ordering::Relaxed) {
         android_freeze(false);
         return;
     }
@@ -800,10 +822,10 @@ pub fn standby_enter(keep: &[String], keep_android: bool) {
         pause_app(&a, true);
         paused.push(a);
     }
-    if !keep_android && !android_pending() && !ANDROID_FROZEN.load(Ordering::Relaxed) {
+    if !keep_android && !android_pending() && !ANDROID_BUSY.load(Ordering::Relaxed) && !ANDROID_FROZEN.load(Ordering::Relaxed) {
         STANDBY_ANDROID.store(true, Ordering::Relaxed);
         std::thread::spawn(|| {
-            if android_session() {
+            if android_session() && !ANDROID_BUSY.load(Ordering::Relaxed) && crate::system::android_booted() {
                 android_freeze(true);
             } else {
                 STANDBY_ANDROID.store(false, Ordering::Relaxed);
@@ -840,7 +862,7 @@ pub fn standby_leave() {
 /// no Android app is on screen: Android is shut down, the shell's own
 /// drawing comes first. Called by the hardware poll
 pub fn gpu_pressure() {
-    if ANDROID_SHOWN.load(Ordering::Relaxed) || android_pending() {
+    if ANDROID_SHOWN.load(Ordering::Relaxed) || android_pending() || ANDROID_BUSY.load(Ordering::Relaxed) {
         return;
     }
     // the carveout's size (cheip-gpu.conf) and what the GPU holds (debugfs)
