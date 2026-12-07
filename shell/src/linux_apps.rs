@@ -36,6 +36,12 @@ pub const CURATED: &[Curated] = &[
     Curated { pkg: "komikku", name: "Komikku", summary: "Read manga and comics", category: "Books", desktop: "info.febvre.Komikku", about: "Reads manga, webtoons and comics from many online sources or from files, made for phones.", hidden: false },
     Curated { pkg: "solanum", name: "Solanum", summary: "Focus timer", category: "Tools", desktop: "org.gnome.Solanum", about: "Work in short focused sessions with breaks in between, the Pomodoro way.", hidden: false },
     Curated { pkg: "gnome-mines", name: "Mines", summary: "Clear the field, mind the mines", category: "Games", desktop: "org.gnome.Mines", about: "The puzzle of the hidden mines, in small, medium and large fields.", hidden: true },
+    Curated { pkg: "nautilus", name: "Nautilus", summary: "GNOME file manager", category: "Tools", desktop: "org.gnome.Nautilus", about: "Browse files and folders with GNOME Files.", hidden: false },
+    Curated { pkg: "gnome-maps", name: "Maps", summary: "Maps and navigation", category: "Tools", desktop: "org.gnome.Maps", about: "Search places and view maps.", hidden: false },
+    Curated { pkg: "firefox-esr", name: "Firefox", summary: "Web browser", category: "Internet", desktop: "org.mozilla.firefox-esr", about: "Mozilla Firefox ESR web browser.", hidden: false },
+    Curated { pkg: "papers", name: "Documents", summary: "Document viewer", category: "Books", desktop: "org.gnome.Papers", about: "View PDF and document files.", hidden: false },
+    Curated { pkg: "showtime", name: "Videos", summary: "Watch videos", category: "Media", desktop: "org.gnome.Showtime", about: "Simple video player.", hidden: false },
+    Curated { pkg: "g4music", name: "Gapless", summary: "Music player", category: "Music", desktop: "com.github.neithern.g4music", about: "Play your local music collection.", hidden: false },
 ];
 
 pub fn shell_id(pkg: &str) -> String {

@@ -130,7 +130,7 @@ pub fn when(ts: i64, now: NaiveDateTime) -> String {
 }
 
 /// App di sistema: (id, nome, nel dock)
-pub const SYSTEM_APPS: [(&str, &str, bool); 18] = [
+pub const SYSTEM_APPS: [(&str, &str, bool); 20] = [
     ("phone", "Phone", true),
     ("messages", "Messages", true),
     ("browser", "Browser", true),
@@ -149,6 +149,8 @@ pub const SYSTEM_APPS: [(&str, &str, bool); 18] = [
     ("music", "Music", false),
     ("radio", "Radio & Podcasts", false),
     ("mail", "Mail", false),
+    ("sim-teletalk", "Teletalk", false),
+    ("sim-grameenphone", "Grameenphone", false),
 ];
 
 /// Cheip apps that start out of the home: installed from the Store
@@ -156,7 +158,7 @@ pub const OPTIONAL_APPS: [&str; 5] = ["music", "radio", "weather", "2048", "towe
 
 /// System apps that stay (no "Uninstall"): calls, texts, the clock and
 /// alarms, plus Settings and the Store (without them nothing could be put back)
-pub const FIXED_APPS: [&str; 6] = ["phone", "messages", "clock", "settings", "store", "detox"];
+pub const FIXED_APPS: [&str; 8] = ["phone", "messages", "clock", "settings", "store", "detox", "sim-teletalk", "sim-grameenphone"];
 
 /// An uninstalled app leaves nothing behind: its data and settings go with it
 pub fn wipe_app_data(d: &mut crate::store::Data, id: &str) {
@@ -226,6 +228,7 @@ pub fn glyph(ui: &AppWindow, id: &str) -> SharedString {
         "music" => i.get_app_music(),
         "radio" => i.get_app_radio(),
         "mail" => i.get_app_mail(),
+        "sim-teletalk" | "sim-grameenphone" => i.get_signal_f(),
         "linux.amberol" => i.get_music_f(),
         "linux.foliate" => i.get_doc_f(),
         "linux.tuba" => i.get_message_f(),
@@ -2470,7 +2473,7 @@ fn install_update(ui: &AppWindow, live: bool) {
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let _ = std::fs::remove_file("/run/cheip-update-progress");
-        let child = std::process::Command::new("doas").args(["/usr/libexec/cheip/cheip-helper", "update"]).spawn();
+        let child = std::process::Command::new(crate::system::priv_cmd()).args(["/usr/libexec/cheip/cheip-helper", "update"]).spawn();
         let ok = match child {
             Ok(mut c) => loop {
                 // apk progress: the last "done/total" line
@@ -3092,6 +3095,29 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
     // Shell
     let shell = ui.global::<Shell>();
     shell.on_open_app(with!(ui, st, |ui, s, id, x, y, size| {
+        if let Some((slot, label)) = match id.as_str() {
+            "sim-teletalk" => Some(("1", "Teletalk (SIM 1)")),
+            "sim-grameenphone" => Some(("2", "Grameenphone (SIM 2)")),
+            _ => None,
+        } {
+            drop(s);
+            static SIM_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if SIM_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                toast_any("SIM switch already in progress");
+                return;
+            }
+            toast_any(&format!("Switching to {label}..."));
+            std::thread::spawn(move || {
+                let ok = sys::helper(&["switch-sim", slot]);
+                SIM_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                if ok {
+                    toast_any(&format!("{label} active"));
+                } else {
+                    toast_any(&format!("Failed to switch to {label}"));
+                }
+            });
+            return;
+        }
         // a website from the home: the browser on that page
         if let Some(url) = crate::ctl_browser::shortcut_url(id.as_str()) {
             drop(s);

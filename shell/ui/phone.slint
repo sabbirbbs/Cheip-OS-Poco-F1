@@ -468,6 +468,87 @@ export component PhoneApp inherits Rectangle {
             }
         }
     }
+
+    // ---------- Interactive USSD menu overlay (*121#, *152#, ...) ----------
+    if Phone.ussd-open: Rectangle {
+        z: 20;
+        background: #00000090;
+        TouchArea { }
+        Rectangle {
+            x: 16px;
+            y: max(36px, (parent.height - self.height) / 2);
+            width: parent.width - 32px;
+            height: min(parent.height - 72px, 460px);
+            border-radius: 28px;
+            background: Theme.surface;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: Phone.ussd-code;
+                        color: Theme.primary;
+                        font-family: Theme.display;
+                        font-size: 20px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: Phone.ussd-busy ? "Please wait…" : (Phone.ussd-interactive ? "Reply required" : "Carrier message");
+                        color: Theme.on-surface-variant;
+                        font-family: Theme.body;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                    }
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    content-height: ut.preferred-height + 8px;
+                    ut := Text {
+                        width: parent.width;
+                        text: Phone.ussd-text;
+                        color: Theme.on-surface;
+                        font-family: Theme.body;
+                        font-size: 15px;
+                        wrap: word-wrap;
+                    }
+                }
+                if Phone.ussd-interactive && !Phone.ussd-busy: HorizontalLayout {
+                    spacing: 8px;
+                    uf := Field {
+                        horizontal-stretch: 1;
+                        placeholder: "Enter option (1, 2, 3…)";
+                        accepted => {
+                            if (self.text != "") {
+                                Phone.ussd-reply(self.text);
+                                self.text = "";
+                            }
+                        }
+                    }
+                    PillButton {
+                        label: "Send";
+                        solid: true;
+                        clicked => {
+                            if (uf.text != "") {
+                                Phone.ussd-reply(uf.text);
+                                uf.text = "";
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    PillButton {
+                        label: Phone.ussd-interactive ? "Cancel" : "Close";
+                        active: true;
+                        clicked => { Phone.ussd-close(); }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // A round in-call control with its label: on (filled) or off (tonal)

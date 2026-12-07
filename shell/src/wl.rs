@@ -70,6 +70,18 @@ static GPU: AtomicBool = AtomicBool::new(false);
 /// Logical size of the screen (the shell's 360x640 points at scale 2)
 pub const SCALE: i32 = 2;
 
+fn output_scale() -> i32 {
+    static S: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        std::env::var("SLINT_SCALE_FACTOR")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|f| f.round() as i32)
+            .filter(|&s| (1..=4).contains(&s))
+            .unwrap_or(SCALE)
+    })
+}
+
 /// One surface of a window on the GPU path, in window points
 pub struct Layer {
     /// the surface, stable while it lives (to keep its texture)
@@ -823,9 +835,10 @@ fn paint_tree(surface: &WlSurface, at: Point<i32, Logical>, out: &mut [u8], ow: 
             // Buffer pixels to screen pixels: the screen is SCALE pixels per
             // point; the size in points comes from the viewport or the scale
             let (pw, ph) = surface_points(states, px.w, px.h, px.scale);
-            let (dx, dy) = (loc.x * SCALE, loc.y * SCALE);
-            let dw = (pw * SCALE as f32) as i32;
-            let dh = (ph * SCALE as f32) as i32;
+            let scale = output_scale();
+            let (dx, dy) = (loc.x * scale, loc.y * scale);
+            let dw = (pw * scale as f32) as i32;
+            let dh = (ph * scale as f32) as i32;
             let (kx, ky) = (dw.max(1) as f32 / px.w as f32, dh.max(1) as f32 / px.h as f32);
             // One buffer pixel per screen pixel (a browser at scale 2, or with
             // a viewport): whole rows at once, no per-pixel scaling maths
@@ -910,7 +923,8 @@ impl State {
             self.awaiting = Some((id, Instant::now(), sent));
             return;
         }
-        let (ow, oh) = (self.size.0 * SCALE, self.size.1 * SCALE);
+        let scale = output_scale();
+        let (ow, oh) = (self.size.0 * scale, self.size.1 * scale);
         // drawn straight into the buffer the shell's image takes: no copy on
         // the UI side
         let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(ow as u32, oh as u32);
@@ -1152,6 +1166,9 @@ impl State {
             }
             ToWl::Size { w, h } => {
                 self.size = (w, h);
+                let scale = output_scale();
+                let mode = Mode { size: (w * scale, h * scale).into(), refresh: 60_000 };
+                self.output.change_current_state(Some(mode), None, None, None);
                 for win in &self.wins {
                     win.top.with_pending_state(|s| s.size = Some((w, h).into()));
                     win.top.send_pending_configure();
@@ -1409,8 +1426,9 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 "cheip".into(),
                 PhysicalProperties { size: (62, 110).into(), subpixel: Subpixel::Unknown, make: "Cheip".into(), model: "Phone".into() },
             );
-            let mode = Mode { size: (360 * SCALE, 640 * SCALE).into(), refresh: 60_000 };
-            output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(SCALE)), Some((0, 0).into()));
+            let scale = output_scale();
+            let mode = Mode { size: (360 * scale, 640 * scale).into(), refresh: 60_000 };
+            output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(scale)), Some((0, 0).into()));
             output.set_preferred(mode);
             let _ = output.create_global::<State>(&dh);
             let mut dmabuf = DmabufState::new();

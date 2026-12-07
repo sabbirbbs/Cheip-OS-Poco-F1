@@ -84,9 +84,31 @@ fn pcm() -> Option<(u32, u32)> {
     voice_pcm(&std::fs::read_to_string("/proc/asound/pcm").ok()?)
 }
 
+fn pa_route(speaker: bool) {
+    let profile = if speaker {
+        "Voice Call (Headphones, Mic, Speaker)"
+    } else {
+        "Voice Call (Earpiece, Headphones, Mic)"
+    };
+    let _ = Command::new("pactl")
+        .args(["set-card-profile", "alsa_card.platform-sound", profile])
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+fn pa_mute(on: bool) {
+    let _ = Command::new("pactl")
+        .args(["set-source-mute", "@DEFAULT_SOURCE@", if on { "1" } else { "0" }])
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 /// Call audio on, through the earpiece or the loudspeaker. Safe to call again.
 pub fn start(speaker: bool) {
-    let Some((card, dev)) = pcm() else { return };
+    let Some((card, dev)) = pcm() else {
+        pa_route(speaker);
+        return;
+    };
     let mut h = HOLDER.lock().unwrap();
     if let Some(c) = h.as_mut() {
         if matches!(c.try_wait(), Ok(None)) {
@@ -104,7 +126,10 @@ pub fn start(speaker: bool) {
 
 /// Earpiece or loudspeaker during the call
 pub fn route(speaker: bool) {
-    let Some((card, _)) = pcm() else { return };
+    let Some((card, _)) = pcm() else {
+        pa_route(speaker);
+        return;
+    };
     if speaker {
         cset(card, EARPIECE_OFF);
         cset(card, SPEAKER_ON);
@@ -115,7 +140,10 @@ pub fn route(speaker: bool) {
 }
 
 pub fn mute(on: bool) {
-    let Some((card, _)) = pcm() else { return };
+    let Some((card, _)) = pcm() else {
+        pa_mute(on);
+        return;
+    };
     cset(card, if on { MIC_OFF } else { MIC_ON });
 }
 
@@ -124,7 +152,11 @@ pub fn stop() {
         let _ = c.kill();
         let _ = c.wait();
     }
-    let Some((card, _)) = pcm() else { return };
+    let Some((card, _)) = pcm() else {
+        pa_mute(false);
+        pa_route(true);
+        return;
+    };
     cset(card, STOP);
     cset(card, EARPIECE_OFF);
     cset(card, SPEAKER_OFF);

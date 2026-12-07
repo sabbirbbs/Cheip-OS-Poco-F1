@@ -135,6 +135,143 @@ pub fn calls() -> Vec<Call> {
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct UssdReply {
+    pub text: String,
+    pub interactive: bool,
+}
+
+fn extract_inline_reply(stdout: &str) -> String {
+    let Some(idx) = stdout.find("new reply from network:") else { return String::new() };
+    let rest = stdout[idx + "new reply from network:".len()..].trim();
+    if let Some(stripped) = rest.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        stripped.trim().to_string()
+    } else {
+        rest.trim_matches('\'').trim().to_string()
+    }
+}
+
+/// Parses `mmcli -m any --3gpp-ussd-status` including multi-line indented fields
+fn read_ussd_status() -> UssdReply {
+    let Ok(st) = Command::new("mmcli").args(["-m", "any", "--3gpp-ussd-status"]).output() else {
+        return UssdReply { text: String::new(), interactive: false };
+    };
+    let txt = String::from_utf8_lossy(&st.stdout);
+    let mut interactive = false;
+    let mut req: Vec<String> = Vec::new();
+    let mut notif: Vec<String> = Vec::new();
+    enum Field { None, Req, Notif }
+    let mut cur = Field::None;
+
+    for line in txt.lines() {
+        let Some((_, rhs)) = line.split_once('|') else {
+            cur = Field::None;
+            continue;
+        };
+        let trimmed = rhs.trim();
+        if let Some(val) = trimmed.strip_prefix("status:") {
+            cur = Field::None;
+            if val.trim() == "user-response" {
+                interactive = true;
+            }
+        } else if let Some(val) = trimmed.strip_prefix("network request:") {
+            let v = val.trim();
+            cur = Field::Req;
+            if !v.is_empty() && v != "--" {
+                req.push(v.to_string());
+                interactive = true;
+            }
+        } else if let Some(val) = trimmed.strip_prefix("network notification:") {
+            let v = val.trim();
+            cur = Field::Notif;
+            if !v.is_empty() && v != "--" {
+                notif.push(v.to_string());
+            }
+        } else if rhs.starts_with("  ") && !trimmed.is_empty() && !trimmed.contains(" : ") {
+            match cur {
+                Field::Req => req.push(trimmed.to_string()),
+                Field::Notif => notif.push(trimmed.to_string()),
+                Field::None => {}
+            }
+        } else {
+            cur = Field::None;
+        }
+    }
+
+    let text = if !req.is_empty() {
+        req.join("\n")
+    } else {
+        notif.join("\n")
+    };
+    UssdReply { text, interactive }
+}
+
+/// Initiates an interactive USSD session (e.g. *121#, *152#)
+pub fn ussd_initiate(code: &str) -> Result<UssdReply, String> {
+    let clean: String = code.chars().filter(|c| c.is_ascii_digit() || *c == '*' || *c == '#').collect();
+    if !clean.starts_with('*') || !clean.ends_with('#') || clean.len() < 3 {
+        return Err("Invalid USSD code".into());
+    }
+    // Clear any leftover session before starting a fresh one
+    let _ = Command::new("mmcli").args(["-m", "any", "--3gpp-ussd-cancel"]).output();
+    let arg = format!("--3gpp-ussd-initiate={clean}");
+    let out = Command::new("mmcli").args(["-m", "any", &arg]).output().map_err(|_| "ModemManager not available".to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let inline = extract_inline_reply(&stdout);
+    let st = read_ussd_status();
+    let text = if !inline.is_empty() { inline } else { st.text };
+    if !text.is_empty() || out.status.success() {
+        return Ok(UssdReply { text, interactive: st.interactive });
+    }
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if err.is_empty() { "USSD request failed".into() } else { err })
+}
+
+/// Sends a reply (e.g. "1", "2") inside an active USSD menu session
+pub fn ussd_respond(answer: &str) -> Result<UssdReply, String> {
+    let clean: String = answer.trim().chars().filter(|c| !c.is_control()).collect();
+    if clean.is_empty() {
+        return Err("Empty reply".into());
+    }
+    let prev = read_ussd_status();
+    let arg = format!("--3gpp-ussd-respond={clean}");
+    let out = Command::new("mmcli").args(["-m", "any", &arg]).output().map_err(|_| "ModemManager not available".to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { "USSD reply failed".into() } else { err });
+    }
+    let inline = extract_inline_reply(&stdout);
+    if !inline.is_empty() {
+        let st = read_ussd_status();
+        return Ok(UssdReply { text: inline, interactive: st.interactive });
+    }
+    // Many QMI/3GPP modems return '' on Respond and populate network request/notification 0.5-3s later
+    for i in 0..24 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let st = read_ussd_status();
+        if !st.text.is_empty() && st.text != prev.text {
+            return Ok(st);
+        }
+        if !st.interactive && i >= 10 {
+            if !st.text.is_empty() && st.text != prev.text {
+                return Ok(st);
+            }
+            return Ok(UssdReply { text: "Session finished (no additional message).".into(), interactive: false });
+        }
+    }
+    let st = read_ussd_status();
+    if !st.text.is_empty() {
+        Ok(st)
+    } else {
+        Ok(UssdReply { text: "Session finished (no additional message).".into(), interactive: false })
+    }
+}
+
+pub fn ussd_cancel() {
+    let _ = Command::new("mmcli").args(["-m", "any", "--3gpp-ussd-cancel"]).output();
+}
+
 /// Avvia una chiamata, restituisce il percorso D-Bus
 pub fn dial(number: &str) -> Option<String> {
     let clean: String = number.chars().filter(|c| c.is_ascii_digit() || *c == '+' || *c == '*' || *c == '#').collect();

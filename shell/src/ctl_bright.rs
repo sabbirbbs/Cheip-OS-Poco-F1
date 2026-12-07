@@ -14,9 +14,16 @@ thread_local! {
 }
 
 fn lux() -> Option<f32> {
-    let dir = std::fs::read_dir("/sys/bus/iio/devices").ok()?.flatten().map(|e| e.path()).find(|p| p.join("in_illuminance_input").exists() || p.join("in_illuminance_raw").exists())?;
-    let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok().and_then(|v| v.trim().parse::<f32>().ok());
-    read("in_illuminance_input").or_else(|| read("in_illuminance_raw"))
+    if let Some(dir) = std::fs::read_dir("/sys/bus/iio/devices")
+        .ok()
+        .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.join("in_illuminance_input").exists() || p.join("in_illuminance_raw").exists()))
+    {
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok().and_then(|v| v.trim().parse::<f32>().ok());
+        if let Some(v) = read("in_illuminance_input").or_else(|| read("in_illuminance_raw")) {
+            return Some(v);
+        }
+    }
+    crate::ctl_rotate::sensor_proxy_lux()
 }
 
 /// 0..1 from the light (lux) or the clock
