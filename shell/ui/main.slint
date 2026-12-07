@@ -276,7 +276,8 @@ export component AppWindow inherits Window {
         changed t => { if (self.t < 0.002) { self.built = false; } }
         if host.built: Rectangle {
             x: 0; y: 0;
-            width: root.width - root.side-w; height: root.height - root.bottom-h;
+            width: root.width - root.side-w;
+            height: root.height - (Shell.wl-app && Shell.app-id != "browser" ? (root.unlocked ? root.nav-h : 0px) : root.bottom-h);
             visible: !host.moving;
             if Shell.app-id == "phone": PhoneApp { }
             if Shell.app-id == "messages": MessagesApp { }

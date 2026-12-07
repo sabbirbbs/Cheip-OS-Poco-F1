@@ -389,7 +389,8 @@ case "${1:-}" in
 			ime)
 				# Android's own keyboard opens by itself on a text field (Waydroid
 				# reports a hardware keyboard, so Android hid it)
-				acmd 30 settings put secure show_ime_with_hard_keyboard 1 >/dev/null 2>&1; true ;;
+				acmd 30 settings put secure show_ime_with_hard_keyboard 1 >/dev/null 2>&1
+				acmd 30 settings put --user 0 secure show_ime_with_hard_keyboard 1 >/dev/null 2>&1; true ;;
 			unfreeze)
 				# lxc directly: "waydroid container unfreeze" went through the
 				# container manager and on 0.6.13 left Android frozen, so every

@@ -254,20 +254,26 @@ fn android_launch(socket: String, pkg: String) {
             return;
         }
         status("Opening…");
+        crate::system::helper(&["android", "ime"]);
         // once per Android: unused system apps off (memory)
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(40));
             crate::system::helper(&["android", "slim"]);
         });
-        // "waydroid app launch" is Python: retried slowly, the first one
-        // usually works once Android is up
+        // "waydroid app launch" / "waydroid show-full-ui" is Python: retried
+        // slowly, the first one usually works once Android is up
         for _ in 0..10 {
             let opened = WAITING.with_pending(|p| p.as_deref() != Some(pkg.as_str()));
             if opened {
                 return;
             }
-            let _ = std::process::Command::new("waydroid")
-                .args(["app", "launch", &pkg])
+            let mut cmd = std::process::Command::new("waydroid");
+            if pkg == "waydroid" {
+                cmd.arg("show-full-ui");
+            } else {
+                cmd.args(["app", "launch", &pkg]);
+            }
+            let _ = cmd
                 .env("WAYLAND_DISPLAY", &socket)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -423,10 +429,12 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                 let mut w = w.borrow_mut();
                 // which shell app this window belongs to
                 let lower = app_id.to_lowercase();
+                let is_wd = lower == "waydroid" || lower.starts_with("waydroid.");
                 let app = APPS
                     .iter()
                     .find(|(_, _, a)| lower.contains(a))
                     .map(|(s, _, _)| s.to_string())
+                    .or_else(|| if lower == "waydroid" { Some("waydroid".to_string()) } else { None })
                     .or_else(|| lower.strip_prefix("waydroid.").map(|p| p.to_string()))
                     .or_else(|| crate::linux_apps::matches_app_id(&lower))
                     // a window with no app_id while the browser was started
@@ -435,14 +443,14 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                     .or_else(|| if lower.is_empty() { PRELOAD.lock().ok().and_then(|mut p| p.take()).map(|a| a.to_string()) } else { None })
                     .or_else(|| w.pending.clone().filter(|p| lower.is_empty() || !p.contains('.') || lower.contains(&p.to_lowercase())));
                 if let Some(app) = app {
-                    if lower.starts_with("waydroid.") || !w.windows.contains_key(&app) {
+                    if is_wd || !w.windows.contains_key(&app) {
                         w.windows.insert(app.clone(), id);
                     }
-                    if w.pending.as_deref() == Some(app.as_str()) {
+                    if w.pending.as_deref() == Some(app.as_str()) || (lower == "waydroid" && w.android_shown) {
                         w.pending = None;
                         WAITING.set(None);
                     }
-                    if g.get_app_open() && (g.get_app_id().as_str() == app || (w.android_shown && lower.starts_with("waydroid."))) {
+                    if g.get_app_open() && (g.get_app_id().as_str() == app || (w.android_shown && is_wd)) {
                         if let Some(prev) = w.shown {
                             if prev != id && !w.android_stack.contains(&prev) {
                                 w.android_stack.push(prev);
@@ -719,7 +727,8 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
     g.set_wl_kb(false);
     let (win, socket) = WL.with(|w| {
         let w = w.borrow();
-        (w.windows.get(app).copied(), w.handle.as_ref().map(|h| h.socket.clone()))
+        let win = w.windows.get(app).copied().or_else(|| if android { w.windows.get("waydroid").copied() } else { None });
+        (win, w.handle.as_ref().map(|h| h.socket.clone()))
     });
     let Some(socket) = socket else { return };
     match win {
@@ -728,6 +737,19 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
             BG_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             WL.with(|w| w.borrow_mut().shown = Some(id));
             send(ToWl::Show(Some(id)));
+            if android && app != "waydroid" {
+                let pkg = app.to_string();
+                let sock = socket.clone();
+                std::thread::spawn(move || {
+                    let _ = std::process::Command::new("waydroid")
+                        .args(["app", "launch", &pkg])
+                        .env("WAYLAND_DISPLAY", &sock)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                });
+            }
         }
         None => {
             // 0.6.24: a browser started in standby and paused before its
@@ -1673,7 +1695,11 @@ pub fn screen(ui: &AppWindow, on: bool) {
     if on {
         if shown.is_none() {
             let app = g.get_app_id().to_string();
-            if let Some(id) = WL.with(|w| w.borrow().windows.get(&app).copied()) {
+            let id = WL.with(|w| {
+                let w = w.borrow();
+                w.windows.get(&app).copied().or_else(|| if w.android_shown { w.windows.get("waydroid").copied() } else { None })
+            });
+            if let Some(id) = id {
                 WL.with(|w| w.borrow_mut().shown = Some(id));
                 send(ToWl::Show(Some(id)));
             }

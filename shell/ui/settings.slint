@@ -766,7 +766,14 @@ export component SettingsApp inherits Rectangle {
         }
         if Sys.android-ready: Rectangle { height: 12px; }
         if Sys.android-ready: MainRow {
-            first: true; last: true;
+            first: true;
+            icon: Icons.android-f; hue: 1;
+            label: "Open Android";
+            detail: "Full Android launcher, app drawer, and installer";
+            clicked => { Sys.open-android(); }
+        }
+        if Sys.android-ready: MainRow {
+            last: true;
             icon: Icons.app-settings; hue: 0;
             label: "Android settings";
             detail: "App permissions, install unknown apps, storage";

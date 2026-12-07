@@ -598,8 +598,8 @@ export component WlView inherits Rectangle {
     // the app area in points, told to the compositor so the app fits it
     property <length> aw: root.width;
     property <length> ah: root.height - root.top - root.bottom;
-    changed aw => { Shell.wl-size(self.aw, self.ah); }
-    changed ah => { Shell.wl-size(self.aw, self.ah); }
+    changed aw => { if (!Shell.wl-kb || Shell.app-id == "browser") { Shell.wl-size(self.aw, self.ah); } }
+    changed ah => { if (!Shell.wl-kb || Shell.app-id == "browser") { Shell.wl-size(self.aw, self.ah); } }
     init => { Shell.wl-size(self.aw, self.ah); }
     if Shell.wl-has-frame && !Shell.wl-scene: Image {
         y: root.top; width: root.aw; height: root.ah;
@@ -635,12 +635,12 @@ export component WlView inherits Rectangle {
         moved => { Shell.wl-touch(1, 0, self.mouse-x, self.mouse-y); }
     }
     // Keyboard toggle for Android / Wayland apps that don't emit text-input-v3
-    if Shell.wl-app && Shell.app-open && Shell.app-id != "browser": Rectangle {
-        x: root.width - 56px; y: root.height - 64px;
+    if Shell.wl-app && Shell.app-open && Shell.app-id != "browser" && !Shell.wl-kb: Rectangle {
+        x: root.width - 56px; y: root.height - 84px;
         width: 44px; height: 44px; border-radius: 22px;
-        background: Shell.wl-kb ? Theme.primary : Theme.container-highest.with-alpha(0.88);
+        background: Theme.container-highest.with-alpha(0.88);
         border-width: 1px; border-color: Theme.outline.with-alpha(0.35);
-        Icon { d: Icons.keyboard-f; size: 22px; tint: Shell.wl-kb ? Theme.on-primary : Theme.on-surface; }
-        TouchArea { clicked => { Shell.haptic(); Shell.wl-kb = !Shell.wl-kb; } }
+        Icon { d: Icons.keyboard-f; size: 22px; tint: Theme.on-surface; }
+        TouchArea { clicked => { Shell.haptic(); Shell.wl-kb = true; } }
     }
 }

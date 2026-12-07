@@ -175,9 +175,10 @@ case "${1:-}" in
 		case "${2:-}" in
 			start)
 				C=/var/lib/waydroid/waydroid.cfg
-				if [ -f "$C" ] && ! grep -q '^persist.waydroid.multi_windows' "$C"; then
+				if [ -f "$C" ] && ! grep -q '^persist\.waydroid\.multi_windows = false$' "$C"; then
 					grep -q '^\[properties\]' "$C" || printf '\n[properties]\n' >> "$C"
-					sed -i '/^\[properties\]/a persist.waydroid.multi_windows = true' "$C"
+					sed -i '/^persist\.waydroid\.multi_windows/d' "$C"
+					sed -i '/^\[properties\]/a persist.waydroid.multi_windows = false' "$C"
 					waydroid upgrade --offline >/dev/null 2>&1 || true
 				fi
 				sed -i '/^lxc\.hook\.post-stop = \/dev\/null$/d' /usr/lib/waydroid/data/configs/config_base /var/lib/waydroid/lxc/waydroid/config 2>/dev/null || true
@@ -226,7 +227,8 @@ case "${1:-}" in
 					if [ "$rc" = 0 ]; then
 						CFG=/var/lib/waydroid/waydroid.cfg
 						grep -q '^\[properties\]' "$CFG" || printf '\n[properties]\n' >> "$CFG"
-						grep -q multi_windows "$CFG" || sed -i '/^\[properties\]/a persist.waydroid.multi_windows = true' "$CFG"
+						sed -i '/^persist\.waydroid\.multi_windows/d' "$CFG"
+						sed -i '/^\[properties\]/a persist.waydroid.multi_windows = false' "$CFG"
 						grep -q '^ro.hardware.egl' "$CFG" || sed -i '/^\[properties\]/a ro.hardware.gralloc = gbm\nro.hardware.egl = mesa' "$CFG"
 						waydroid upgrade --offline >> "$P.log" 2>&1 || true
 					fi

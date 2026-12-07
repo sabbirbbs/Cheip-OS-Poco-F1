@@ -3112,6 +3112,14 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             refresh_android_now();
         });
     }));
+    sysg.on_open_android(with!(ui, st, |ui, _s| {
+        drop(_s);
+        if !crate::ctl_wl::android_ready() {
+            return;
+        }
+        let w = ui.window().size().to_logical(ui.window().scale_factor());
+        ui.global::<Shell>().invoke_open_app("waydroid".into(), w.width / 2.0 - 28.0, w.height / 2.0, 56.0);
+    }));
     sysg.on_open_android_settings(with!(ui, st, |ui, _s| {
         drop(_s);
         if !crate::ctl_wl::android_ready() {
@@ -3154,7 +3162,9 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             ui.global::<Shell>().invoke_open_app("browser".into(), x, y, size);
             return;
         }
-        let (name, android, icon) = if id.as_str() == "com.android.settings" && crate::ctl_wl::android_ready() {
+        let (name, android, icon) = if id.as_str() == "waydroid" && crate::ctl_wl::android_ready() {
+            ("Android".to_string(), true, None)
+        } else if id.as_str() == "com.android.settings" && crate::ctl_wl::android_ready() {
             ("Android settings".to_string(), true, None)
         } else {
             let Some((_, name, android, icon)) = catalog().into_iter().find(|(a, _, _, _)| a == id.as_str()) else { return };
