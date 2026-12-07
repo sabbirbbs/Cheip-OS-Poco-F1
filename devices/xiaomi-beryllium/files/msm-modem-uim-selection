@@ -46,17 +46,20 @@ TARGET_SLOT="${ACTIVE_SLOT:-1}"
 
 echo "Configuring physical SIM slot $TARGET_SLOT -> logical slot 1"
 
-# Clear existing sessions and power-cycle logical slot 2 so only the selected
-# slot stays active (two active slots cause ModemManager PrimarySimSlot reprobe loops)
+# Clear existing sessions, ensure slot 2 can switch if needed, then map TARGET_SLOT -> logical slot 1
 $QMICLI_MODEM --uim-change-provisioning-session="activate=no,session-type=primary-gw-provisioning" >/dev/null 2>&1 || true
 $QMICLI_MODEM --uim-change-provisioning-session="slot=2,activate=no,session-type=secondary-gw-provisioning" >/dev/null 2>&1 || true
-$QMICLI_MODEM --uim-sim-power-off=2 >/dev/null 2>&1 || true
 $QMICLI_MODEM --uim-sim-power-on=2 >/dev/null 2>&1 || true
 
 # Map physical slot TARGET_SLOT to logical slot 1 and ensure logical slot 1 is powered on
 $QMICLI_MODEM --uim-switch-slot="$TARGET_SLOT" >/dev/null 2>&1 || true
 $QMICLI_MODEM --uim-sim-power-on=1 >/dev/null 2>&1 || true
-sleep 2
+sleep 1
+
+# Keep logical slot 2 deactivated and powered off so ModemManager never enters a dual-slot reprobe loop
+$QMICLI_MODEM --uim-change-provisioning-session="slot=2,activate=no,session-type=secondary-gw-provisioning" >/dev/null 2>&1 || true
+$QMICLI_MODEM --uim-sim-power-off=2 >/dev/null 2>&1 || true
+sleep 1
 
 # Wait for logical slot 1 (Slot [1]) to report present
 count=0

@@ -124,11 +124,13 @@ case "${1:-}" in
 				systemctl stop ModemManager >/dev/null 2>&1 || true
 				qmicli --silent -pd qrtr://0 --uim-change-provisioning-session="activate=no,session-type=primary-gw-provisioning" >/dev/null 2>&1 || true
 				qmicli --silent -pd qrtr://0 --uim-change-provisioning-session="slot=2,activate=no,session-type=secondary-gw-provisioning" >/dev/null 2>&1 || true
-				qmicli --silent -pd qrtr://0 --uim-sim-power-off=2 >/dev/null 2>&1 || true
 				qmicli --silent -pd qrtr://0 --uim-sim-power-on=2 >/dev/null 2>&1 || true
 				qmicli --silent -pd qrtr://0 --uim-switch-slot="${2}" >/dev/null 2>&1 || true
 				qmicli --silent -pd qrtr://0 --uim-sim-power-on=1 >/dev/null 2>&1 || true
-				sleep 2
+				sleep 1
+				qmicli --silent -pd qrtr://0 --uim-change-provisioning-session="slot=2,activate=no,session-type=secondary-gw-provisioning" >/dev/null 2>&1 || true
+				qmicli --silent -pd qrtr://0 --uim-sim-power-off=2 >/dev/null 2>&1 || true
+				sleep 1
 				mkdir -p /etc/default
 				echo "ACTIVE_SLOT=${2}" > /etc/default/sim-slot
 				QMI_CARDS=$(qmicli --silent -pd qrtr://0 --uim-get-card-status 2>/dev/null || true)
