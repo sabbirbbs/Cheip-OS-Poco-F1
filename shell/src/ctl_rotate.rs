@@ -57,6 +57,78 @@ fn orientation(x: f32, y: f32, z: f32) -> Option<u32> {
     None
 }
 
+static LIGHT_MILLI_LUX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static SENSOR_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Latest ambient light reading (lux) reported by iio-sensor-proxy, if active
+pub fn sensor_proxy_lux() -> Option<f32> {
+    let v = LIGHT_MILLI_LUX.load(Ordering::Relaxed);
+    (v >= 0).then(|| v as f32 / 1000.0)
+}
+
+fn orient_to_deg(s: &str) -> Option<u32> {
+    match s.trim() {
+        "normal" => Some(0),
+        "right-up" => Some(90),
+        "left-up" => Some(270),
+        "bottom-up" => Some(0),
+        _ => None,
+    }
+}
+
+fn run_sensor_proxy() {
+    use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    if !std::path::Path::new("/usr/bin/monitor-sensor").exists() {
+        eprintln!("rotate: no accelerometer");
+        RUNNING.store(false, Ordering::SeqCst);
+        return;
+    }
+    let mut cmd = if std::path::Path::new("/usr/bin/python3").exists() {
+        let mut c = Command::new("/usr/bin/python3");
+        c.args(["-u", "-c", "import pty; pty.spawn(['monitor-sensor','--accel','--light'])"]);
+        c
+    } else {
+        let mut c = Command::new("monitor-sensor");
+        c.args(["--accel", "--light"]);
+        c
+    };
+    cmd.process_group(0);
+    let Ok(mut child) = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        RUNNING.store(false, Ordering::SeqCst);
+        return;
+    };
+    let pid = child.id();
+    SENSOR_PID.store(pid, Ordering::Relaxed);
+    eprintln!("rotate: using iio-sensor-proxy (pid {pid})");
+    if let Some(stdout) = child.stdout.take() {
+        for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+            if !RUNNING.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Some(rest) = line.split("Accelerometer orientation changed:").nth(1) {
+                if let Some(d) = orient_to_deg(rest) {
+                    WANTED.store(d, Ordering::Relaxed);
+                }
+            } else if let Some(rest) = line.split("Has accelerometer (orientation:").nth(1) {
+                if let Some(o) = rest.split([',', ')']).next().and_then(orient_to_deg) {
+                    WANTED.store(o, Ordering::Relaxed);
+                }
+            } else if let Some(rest) = line.split("Light changed:").nth(1).or_else(|| line.split("Has ambient light sensor (value:").nth(1)) {
+                if let Some(v) = rest.trim().split([',', ' ', ')']).next().and_then(|n| n.parse::<f32>().ok()) {
+                    LIGHT_MILLI_LUX.store((v.max(0.0) * 1000.0) as i32, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    SENSOR_PID.store(0, Ordering::Relaxed);
+    let _ = Command::new("kill").args(["-TERM", &format!("-{pid}")]).status();
+    let _ = child.kill();
+    let _ = child.wait();
+    RUNNING.store(false, Ordering::SeqCst);
+}
+
 /// Sensor thread: reads 5 times a second while auto-rotate is on and the
 /// screen is on; the same answer three times in a row counts
 fn start_sensor() {
@@ -72,15 +144,19 @@ fn start_sensor() {
         let mut tries = 0;
         let dir = loop {
             if let Some(d) = accel_dir() {
-                break d;
+                break Some(d);
             }
             tries += 1;
-            if tries > 30 || !RUNNING.load(Ordering::SeqCst) {
-                eprintln!("rotate: no accelerometer");
-                RUNNING.store(false, Ordering::SeqCst);
-                return;
+            if tries > 3 || !RUNNING.load(Ordering::SeqCst) {
+                break None;
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
+        };
+        let Some(dir) = dir else {
+            if RUNNING.load(Ordering::SeqCst) {
+                run_sensor_proxy();
+            }
+            return;
         };
         let m = mount_matrix(&dir);
         eprintln!("rotate: accelerometer at {}, mount {:?}", dir.display(), m);
@@ -117,6 +193,10 @@ fn start_sensor() {
 
 fn stop_sensor() {
     RUNNING.store(false, Ordering::SeqCst);
+    let pid = SENSOR_PID.swap(0, Ordering::Relaxed);
+    if pid != 0 {
+        let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+    }
     WANTED.store(0, Ordering::Relaxed);
 }
 
@@ -146,7 +226,9 @@ fn turn(ui: &AppWindow, deg: u32) {
         sh.set_rotating(true);
         sh.set_rot_snap(true);
         sh.set_rot_from(-delta as f32);
-        sh.set_rot_scale(if delta.abs() == 90 { 360.0 / 640.0 } else { 1.0 });
+        let sz = ui.window().size().to_logical(ui.window().scale_factor());
+        let aspect = if sz.height > 0.0 && sz.width > 0.0 { (sz.width / sz.height).min(sz.height / sz.width) } else { 360.0 / 640.0 };
+        sh.set_rot_scale(if delta.abs() == 90 { aspect } else { 1.0 });
         let w = ui.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(24), move || {
             if let Some(ui) = w.upgrade() {

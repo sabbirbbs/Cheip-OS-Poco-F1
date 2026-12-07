@@ -7,6 +7,7 @@ port becomes official: [docs/OFFICIAL-PORTS.md](../docs/OFFICIAL-PORTS.md).
 | Device | Codename | Status | Maintainer |
 |---|---|---|---|
 | Lumia 735 | `microsoft-superman-lte` | ready | cheipstudio-cmyk |
+| Xiaomi Poco F1 | `xiaomi-beryllium` | port | sabbirbbs |
 
 **Status:** `testing` = built with every release, offered only on the test
 channel. `ready` = also in the installer and on the stable channel.

@@ -2,14 +2,18 @@
   <img src="docs/banner.jpg" alt="Cheip OS on a tablet and two phones: the home with its widgets and the Mail app" width="100%">
 </p>
 
+> **Xiaomi Poco F1 (`xiaomi-beryllium`) Community Port:** [`sabbirbbs/Cheip-OS-Poco-F1`](https://github.com/sabbirbbs/Cheip-OS-Poco-F1)  
+> Full port of **Cheip OS** onto **Xiaomi Poco F1 (`aarch64`, Snapdragon 845)** running postmarketOS (`systemd`) — including Skia OpenGL (`1080×2246 @ 3x`), Rear Camera (`Snapshot` + Portal), Wi-Fi, Bluetooth, PipeWire Call/Speaker/Mic audio, Cellular LTE, Interactive USSD menus, Dual-SIM switching, SDSP Sensors, and Waydroid `arm64` support.  
+> **See the complete Poco F1 Build, Display Panel (Stock vs Replaced), & Flash Guide:** [`devices/xiaomi-beryllium/README.md`](devices/xiaomi-beryllium/README.md)
+>
+> **Upstream Project & Original Author:** Created by **Cheip Studio** at [`cheipstudio-cmyk/cheip-os`](https://github.com/cheipstudio-cmyk/cheip-os) under [**GPL-3.0-or-later**](LICENSE).
+
 <p align="center">
-  <a href="https://cheipstudio-cmyk.github.io/cheip-os/"><b>Website</b></a> ·
-  <a href="https://cheipstudio-cmyk.github.io/cheip-os/install.html"><b>Installer</b></a> ·
-  <a href="https://cheipstudio-cmyk.github.io/cheip-os/it/">Italiano</a> ·
-  <a href="https://cheipstudio-cmyk.github.io/cheip-os/demo/"><b>Live demo</b></a> ·
+  <a href="https://cheipstudio-cmyk.github.io/cheip-os/"><b>Upstream Website</b></a> ·
+  <a href="devices/xiaomi-beryllium/README.md"><b>Poco F1 Install Guide</b></a> ·
+  <a href="https://github.com/cheipstudio-cmyk/cheip-os"><b>Upstream Repo</b></a> ·
   <a href="https://t.me/cheipos"><b>Telegram group</b></a> ·
-  <a href="https://github.com/cheipstudio-cmyk/cheip-os/releases/latest">Latest release</a> ·
-  <a href="https://buymeacoffee.com/M12oPyJwty">Buy me a coffee</a>
+  <a href="https://buymeacoffee.com/M12oPyJwty">Support Upstream Author</a>
 </p>
 
 <p align="center">
@@ -18,7 +22,7 @@
 
 **Recycle your old phone.** Cheip OS is an operating system written in Rust on mainline Linux and postmarketOS, tuned to bring end-of-life devices back to life. A healthy detox, a beautiful system, no more e-waste.
 
-Any phone or tablet whose bootloader can be unlocked can run it. The Lumia 735 runs it today; each new device gets its own firmware, installed from a web page.
+Any phone or tablet whose bootloader can be unlocked can run it. The Lumia 735 runs it upstream, and this repository adds full support for the **Xiaomi Poco F1 (`xiaomi-beryllium`)**.
 
 <p align="center">
   <img src="site/img/first-home.webp" width="19%" alt="First start home with the big clock">

@@ -465,6 +465,14 @@ export global Phone {
     in-out property <string> prefix-cc: "IT";
     in property <[CountryRow]> countries;
     callback country-search(string);
+    // Interactive USSD menus (*121#, *152# -> reply 1, 2, 3...)
+    in-out property <bool> ussd-open: false;
+    in-out property <bool> ussd-busy: false;
+    in-out property <bool> ussd-interactive: false;
+    in-out property <string> ussd-code: "";
+    in-out property <string> ussd-text: "";
+    callback ussd-reply(string);
+    callback ussd-close();
 }
 
 export global Msg {

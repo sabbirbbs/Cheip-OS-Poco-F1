@@ -489,9 +489,39 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         if s.call.is_some() || number.trim().is_empty() {
             return;
         }
-        s.call = Some(CallState { number: number.to_string(), started_at: now_ts(), ..Default::default() });
+        let num = number.trim().to_string();
+        if s.live && s.modem_ok && num.starts_with('*') && num.ends_with('#') && num.len() >= 3 {
+            let p = ui.global::<Phone>();
+            p.set_dial("".into());
+            p.set_ussd_code(num.clone().into());
+            p.set_ussd_text("Sending request…".into());
+            p.set_ussd_interactive(false);
+            p.set_ussd_busy(true);
+            p.set_ussd_open(true);
+            std::thread::spawn(move || {
+                let res = modem::ussd_initiate(&num);
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = crate::controller::ui_handle() else { return };
+                    let p = ui.global::<Phone>();
+                    p.set_ussd_busy(false);
+                    match res {
+                        Ok(reply) => {
+                            let txt = if reply.text.is_empty() { "No message returned.".to_string() } else { reply.text };
+                            p.set_ussd_text(txt.into());
+                            p.set_ussd_interactive(reply.interactive);
+                        }
+                        Err(err) => {
+                            p.set_ussd_text(err.into());
+                            p.set_ussd_interactive(false);
+                        }
+                    }
+                });
+            });
+            return;
+        }
+        s.call = Some(CallState { number: num.clone(), started_at: now_ts(), ..Default::default() });
         if s.live && s.modem_ok {
-            let path = modem::dial(&number).unwrap_or_default();
+            let path = modem::dial(&num).unwrap_or_default();
             if let Some(c) = s.call.as_mut() {
                 c.path = path;
             }
@@ -503,6 +533,43 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         }
         ui.global::<Phone>().set_dial("".into());
         show_call(&ui, &mut s);
+    }));
+    p.on_ussd_reply(with!(ui, st, |ui, _s, answer| {
+        let ans = answer.trim().to_string();
+        if ans.is_empty() {
+            return;
+        }
+        let p = ui.global::<Phone>();
+        p.set_ussd_busy(true);
+        p.set_ussd_text(format!("{}\n\n> {ans}\nSending…", p.get_ussd_text()).into());
+        std::thread::spawn(move || {
+            let res = modem::ussd_respond(&ans);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = crate::controller::ui_handle() else { return };
+                let p = ui.global::<Phone>();
+                p.set_ussd_busy(false);
+                match res {
+                    Ok(reply) => {
+                        p.set_ussd_text(reply.text.into());
+                        p.set_ussd_interactive(reply.interactive);
+                    }
+                    Err(err) => {
+                        p.set_ussd_text(err.into());
+                        p.set_ussd_interactive(false);
+                    }
+                }
+            });
+        });
+    }));
+    p.on_ussd_close(with!(ui, st, |ui, _s| {
+        let p = ui.global::<Phone>();
+        let active = p.get_ussd_interactive();
+        p.set_ussd_open(false);
+        p.set_ussd_busy(false);
+        p.set_ussd_interactive(false);
+        if active {
+            std::thread::spawn(modem::ussd_cancel);
+        }
     }));
     p.on_answer(with!(ui, st, |ui, s| {
         let live = s.live;
@@ -713,44 +780,70 @@ pub fn timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
     calls.start(
         slint::TimerMode::Repeated,
         std::time::Duration::from_secs(1),
-        with!(ui, st, |ui, s| {
+        with!(ui, st, |_ui, s| {
             if !s.modem_ok {
                 return;
             }
-            let list = modem::calls();
-            let active = list.into_iter().find(|c| c.state != "terminated" && c.state != "unknown");
-            match (s.call.is_some(), active) {
-                (false, Some(c)) if c.incoming && c.state == "ringing-in" => {
-                    s.call = Some(CallState { path: c.path, number: c.number, incoming: true, answered_at: None, started_at: now_ts() });
-                }
-                (true, Some(c)) => {
-                    if let Some(cs) = s.call.as_mut() {
-                        if cs.path.is_empty() {
-                            cs.path = c.path.clone();
-                        }
-                        if c.state == "active" && cs.answered_at.is_none() {
-                            cs.answered_at = Some(now_ts());
-                        }
-                    }
-                }
-                (true, None) => {
-                    end_call(&ui, &mut s);
-                    return;
-                }
-                _ => return,
+            static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
             }
-            show_call(&ui, &mut s);
+            std::thread::spawn(move || {
+                let list = modem::calls();
+                BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                let _ = slint::invoke_from_event_loop(move || {
+                    let (Some(ui), Some(st)) = (crate::controller::ui_handle(), crate::controller::shared()) else { return };
+                    let Ok(mut s) = st.try_borrow_mut() else { return };
+                    let active = list.into_iter().find(|c| c.state != "terminated" && c.state != "unknown");
+                    match (s.call.is_some(), active) {
+                        (false, Some(c)) if c.incoming && c.state == "ringing-in" => {
+                            s.call = Some(CallState { path: c.path, number: c.number, incoming: true, answered_at: None, started_at: now_ts() });
+                        }
+                        (true, Some(c)) => {
+                            if let Some(cs) = s.call.as_mut() {
+                                if cs.path.is_empty() {
+                                    cs.path = c.path.clone();
+                                }
+                                if c.state == "active" && cs.answered_at.is_none() {
+                                    cs.answered_at = Some(now_ts());
+                                }
+                            }
+                        }
+                        (true, None) => {
+                            end_call(&ui, &mut s);
+                            return;
+                        }
+                        _ => return,
+                    }
+                    show_call(&ui, &mut s);
+                });
+            });
         }),
     );
     let sms = slint::Timer::default();
     sms.start(
         slint::TimerMode::Repeated,
         std::time::Duration::from_secs(15),
-        with!(ui, st, |ui, s| {
-            if s.modem_ok {
-                let list = modem::received_sms();
-                store_incoming(&ui, &mut s, list);
+        with!(ui, st, |_ui, s| {
+            if !s.modem_ok {
+                return;
             }
+            static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            std::thread::spawn(move || {
+                let list = modem::received_sms();
+                BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                if list.is_empty() {
+                    return;
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    let (Some(ui), Some(st)) = (crate::controller::ui_handle(), crate::controller::shared()) else { return };
+                    let Ok(mut s) = st.try_borrow_mut() else { return };
+                    store_incoming(&ui, &mut s, list);
+                });
+            });
         }),
     );
     vec![status, calls, sms]

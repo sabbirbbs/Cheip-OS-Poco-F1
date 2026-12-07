@@ -16,6 +16,8 @@ use crate::{AppWindow, Shell, WlLayer};
 const APPS: &[(&str, &[&str], &str)] = &[
     // Cheip Web (WebKit, light)
     ("browser", &["/usr/bin/cheip-web"], "org.cheipos.web"),
+    // Camera (GNOME Snapshot, when installed on devices with libcamera)
+    ("camera", &["/usr/bin/snapshot"], "org.gnome.snapshot"),
 ];
 
 #[derive(Default)]
@@ -313,11 +315,24 @@ pub fn start(ui: &AppWindow) {
     }
     let socket_now = h.as_ref().map(|h| h.socket.clone());
     WL.with(|w| w.borrow_mut().handle = h);
+    if let Some(sock) = &socket_now {
+        let sock = sock.clone();
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("dbus-update-activation-environment")
+                .args(["--systemd", &format!("WAYLAND_DISPLAY={sock}"), "XDG_CURRENT_DESKTOP=cheip"])
+                .status();
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "daemon-reload"])
+                .status();
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "restart", "xdg-desktop-portal.service"])
+                .status();
+        });
+    }
     // Nothing starts on its own any more (0.6.34): Android started two
     // minutes after boot and the browser kept ready in standby held about
     // 400 MB with nothing open. Both start when you open them, Android ahead
     // of time only with "Ready at start" on
-    let _ = socket_now;
     prewarm_android();
     let g = ui.global::<Shell>();
     #[cfg(feature = "device")]
@@ -970,6 +985,9 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
         if BROWSER_STANDBY.swap(false, Ordering::Relaxed) {
             c.env("CHEIP_WEB_STANDBY", "1");
         }
+    } else if app == "camera" {
+        // GNOME Snapshot's GStreamer pipewiresrc/glsink EGL fails under headless wl_egl without GBM on Poco F1
+        c.env("GSK_RENDERER", "cairo").env("GDK_DISABLE", "gl,vulkan");
     } else if GPU_IMPORT.load(Ordering::Relaxed) {
         // Linux apps (GTK 4) draw with GL like the browser does: scrolling,
         // menus and animations on the GPU instead of the 1.2 GHz CPU, the
@@ -983,8 +1001,9 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
     if app != "browser" && std::path::Path::new("/usr/share/xdg-desktop-portal/portals/cheip.portal").exists() && std::path::Path::new("/usr/libexec/xdg-desktop-portal").exists() {
         c.env("GDK_DEBUG", "portals").env("XDG_CURRENT_DESKTOP", "cheip");
     }
-    // stderr in /run, to see why an app closed
-    match std::fs::File::create(format!("/run/cheip-app-{app}.log")) {
+    // stderr in XDG_RUNTIME_DIR (writable by user), to see why an app closed
+    let log_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    match std::fs::File::create(format!("{log_dir}/cheip-app-{app}.log")) {
         Ok(f) => { c.stderr(f); }
         Err(_) => { c.stderr(std::process::Stdio::null()); }
     }

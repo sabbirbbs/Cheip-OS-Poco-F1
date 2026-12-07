@@ -308,7 +308,7 @@ export component AppWindow inherits Window {
             if Shell.app-id == "radio": RadioApp { }
             if Shell.app-id == "calendar": CalendarApp { }
             if Shell.app-id == "notes": NotesApp { }
-            if Shell.app-id == "camera": CameraApp { }
+            if Shell.app-id == "camera" && !Shell.wl-app: CameraApp { }
             if Shell.app-id == "settings": SettingsApp { }
             if Shell.app-id == "clock": ClockApp { }
             if Shell.app-id == "calculator" && !Shell.wl-app: CalculatorApp { }

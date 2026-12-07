@@ -721,11 +721,20 @@ pub fn run(cmd: &str, args: &[&str]) -> bool {
     Command::new(cmd).args(args).status().map(|s| s.success()).unwrap_or(false)
 }
 
-/// Azioni che richiedono root: passano dall'helper con regola doas
+/// Privilege escalation command: doas (Alpine/OpenRC) or sudo (systemd/sudo-rs)
+pub fn priv_cmd() -> &'static str {
+    if Path::new("/usr/bin/doas").exists() || Path::new("/bin/doas").exists() {
+        "doas"
+    } else {
+        "sudo"
+    }
+}
+
+/// Azioni che richiedono root: passano dall'helper con regola doas/sudo
 pub fn helper(args: &[&str]) -> bool {
     let mut full = vec!["/usr/libexec/cheip/cheip-helper"];
     full.extend_from_slice(args);
-    run("doas", &full)
+    run(priv_cmd(), &full)
 }
 
 /// A Windows Phone system next to this one (its EFIESP partition): the
@@ -741,7 +750,7 @@ pub fn has_windows_boot() -> bool {
 pub fn helper_out(args: &[&str]) -> Option<String> {
     let mut full = vec!["/usr/libexec/cheip/cheip-helper"];
     full.extend_from_slice(args);
-    let o = Command::new("doas").args(&full).output().ok()?;
+    let o = Command::new(priv_cmd()).args(&full).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
@@ -813,11 +822,27 @@ pub fn radio(kind: &str, on: bool) {
         }
         "wwan" => {
             std::thread::spawn(move || {
-                run("nmcli", &["radio", "wwan", if on { "on" } else { "off" }]);
+                run("nmcli", &["radio", "wwan", "on"]);
                 if on {
-                    // the mobile connection with the operator's APN, made once
-                    crate::modem::ensure_data_connection();
-                    run("nmcli", &["connection", "up", "Mobile data"]);
+                    helper(&["modem-enable"]);
+                    let slot = std::fs::read_to_string("/etc/default/sim-slot").unwrap_or_default();
+                    let con = if slot.contains("ACTIVE_SLOT=1") {
+                        Some("Teletalk")
+                    } else if slot.contains("ACTIVE_SLOT=2") {
+                        Some("Grameenphone")
+                    } else {
+                        None
+                    };
+                    if let Some(name) = con {
+                        run("nmcli", &["connection", "up", name]);
+                    } else {
+                        crate::modem::ensure_data_connection();
+                        run("nmcli", &["connection", "up", "Mobile data"]);
+                    }
+                } else {
+                    for name in ["Teletalk", "Grameenphone", "Mobile data"] {
+                        run("nmcli", &["connection", "down", name]);
+                    }
                 }
             });
         }
@@ -1193,39 +1218,32 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
         return if out.status.success() { Ok(()) } else { Err("Connection failed".into()) };
     }
     // The password never goes on a command line (every process can read
-    // those in /proc): a keyfile only root can read, loaded by NetworkManager
-    let _ = Command::new("nmcli").args(["connection", "delete", "id", ssid]).output();
+    // those in /proc): pass it over stdin to cheip-helper (root), which writes
+    // the keyfile under /etc/NetworkManager/system-connections and activates it
     let uuid = fs::read_to_string("/proc/sys/kernel/random/uuid").map(|u| u.trim().to_string()).unwrap_or_default();
     if uuid.is_empty() {
         return Err("Connection failed".into());
     }
+    let clean_ssid = ssid.replace(['\n', '\r'], " ");
     let bytes: String = ssid.bytes().map(|b| format!("{b};")).collect();
     let psk: String = password.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-    let file = format!("/etc/NetworkManager/system-connections/cheip-{uuid}.nmconnection");
-    let body = format!(
-        "[connection]\nid={}\nuuid={uuid}\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid={bytes}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n",
-        ssid.replace(['\n', '\r'], " ")
-    );
-    {
+    let payload = format!("{clean_ssid}\n{uuid}\n{bytes}\n{psk}\n");
+    let mut child = Command::new(priv_cmd())
+        .args(["/usr/libexec/cheip/cheip-helper", "wifi-connect"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|_| "NetworkManager not available".to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write;
-        let mut o = fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        let mut f = o.open(&file).map_err(|_| "Connection failed".to_string())?;
-        f.write_all(body.as_bytes()).map_err(|_| "Connection failed".to_string())?;
+        let _ = stdin.write_all(payload.as_bytes());
     }
-    let _ = Command::new("nmcli").args(["connection", "load", &file]).output();
-    let out = Command::new("nmcli").args(["--wait", "40", "connection", "up", "uuid", &uuid]).output().map_err(|_| "NetworkManager not available".to_string())?;
+    let out = child.wait_with_output().map_err(|_| "NetworkManager not available".to_string())?;
     if out.status.success() {
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).to_string();
-        let _ = Command::new("nmcli").args(["connection", "delete", "uuid", &uuid]).output();
-        let _ = fs::remove_file(&file);
         if err.contains("Secrets were required") || err.contains("secrets") || err.contains("802-1X") {
             Err("Wrong password".into())
         } else {
@@ -1236,8 +1254,22 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
 
 // ---------- Audio ----------
 
-/// Volume ALSA 0..1 (la shell gira fuori dalla sessione utente, niente PipeWire)
+fn pactl_volume() -> Option<f32> {
+    let out = Command::new("pactl").args(["get-sink-volume", "@DEFAULT_SINK@"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    let pct_pos = s.find('%')?;
+    let start = s[..pct_pos].rfind(|c: char| !c.is_ascii_digit()).map(|i| i + 1).unwrap_or(0);
+    s[start..pct_pos].trim().parse::<f32>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0))
+}
+
+/// Volume via PulseAudio/PipeWire (pactl) when running, else ALSA (amixer)
 pub fn volume() -> Option<f32> {
+    if let Some(v) = pactl_volume() {
+        return Some(v);
+    }
     let ctl = mixer_control()?;
     if ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital") {
         // Codec digital gain (WCD9306/9302): read in dB from RX1, the slider
@@ -1303,6 +1335,11 @@ const HP_TOP_DB: i32 = -4;
 const SPK_TOP_DB: i32 = -12;
 
 pub fn set_volume(v: f32) {
+    let pct = format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round());
+    if run("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &pct]) {
+        let _ = run("pactl", &["set-sink-mute", "@DEFAULT_SINK@", if v <= 0.001 { "1" } else { "0" }]);
+        return;
+    }
     let Some(ctl) = mixer_control() else { return };
     if ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital") {
         // Speaker (RX4 on the WCD9306, RX3 on the WCD9302) and headphones or
@@ -1320,7 +1357,7 @@ pub fn set_volume(v: f32) {
         }
         return;
     }
-    run("amixer", &["-q", "-M", "set", &ctl, &format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round())]);
+    run("amixer", &["-q", "-M", "set", &ctl, &pct]);
 }
 
 // ---------- Bluetooth ----------
@@ -1338,7 +1375,7 @@ fn btctl(args: &[&str]) -> String {
     // BlueZ and the device list stayed empty
     let mut full = vec!["-n", "/usr/libexec/cheip/cheip-helper", "btctl"];
     full.extend_from_slice(args);
-    let out = Command::new("doas").args(&full).output();
+    let out = Command::new(priv_cmd()).args(&full).output();
     match out {
         Ok(o) if o.status.success() || !o.stdout.is_empty() => String::from_utf8_lossy(&o.stdout).to_string(),
         _ => Command::new("bluetoothctl").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default(),
@@ -1431,6 +1468,9 @@ pub fn asound_conf(bt: Option<&str>) -> String {
 }
 
 pub fn audio_route() {
+    if !Path::new("/usr/bin/bluealsa").exists() {
+        return;
+    }
     let want = asound_conf(bt_audio_sink().as_deref());
     if fs::read_to_string(ASOUND_CONF).ok().as_deref() != Some(want.as_str()) {
         let _ = fs::write(ASOUND_CONF, want);
