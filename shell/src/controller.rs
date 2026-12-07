@@ -2993,8 +2993,8 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                 }
             }
         }
-        // Do Not Disturb, Bluetooth, mobile data, airplane: as you left them
-        if matches!(id.as_str(), "dnd" | "bt" | "dati" | "airplane" | "gps") {
+        // Wi-Fi, Do Not Disturb, Bluetooth, mobile data, airplane, GPS: as you left them
+        if matches!(id.as_str(), "wifi" | "dnd" | "bt" | "dati" | "airplane" | "gps") {
             let on = s.toggle_on(id.as_str());
             s.store.data.prefs.insert(format!("t_{}", id.as_str()), if on { "1" } else { "0" }.into());
             s.store.save();
@@ -3990,7 +3990,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                 sys::set_brightness(b);
             }
         }
-        let saved: Vec<(String, bool)> = ["dnd", "bt", "dati", "airplane", "gps"]
+        let saved: Vec<(String, bool)> = ["wifi", "dnd", "bt", "dati", "airplane", "gps"]
             .iter()
             .filter_map(|t| s.store.data.prefs.get(&format!("t_{t}")).map(|v| (t.to_string(), v == "1")))
             .collect();
@@ -4005,11 +4005,15 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             push_toggles(ui, &s);
         }
         if live {
+            let airplane_on = saved.iter().any(|(id, on)| id == "airplane" && *on);
+            if airplane_on {
+                sys::radio("all", false);
+            }
             for (id, on) in saved {
                 match id.as_str() {
-                    "bt" => sys::radio("bluetooth", on),
+                    "wifi" if !airplane_on => sys::radio("wifi", on),
+                    "bt" if !airplane_on => sys::radio("bluetooth", on),
                     "dati" => sys::radio("wwan", on),
-                    "airplane" if on => sys::radio("all", false),
                     "gps" if on => {
                         std::thread::spawn(|| {
                             // the modem comes up a while after the shell

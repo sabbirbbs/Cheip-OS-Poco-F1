@@ -36,6 +36,7 @@ install -m755 "$ROOT/devices/xiaomi-beryllium/files/cheip-pre-beryllium" "$STAGE
 install -m755 "$ROOT/devices/xiaomi-beryllium/files/cheip-helper-beryllium" "$STAGE/usr/libexec/cheip/cheip-helper"
 install -m755 "$ROOT/system/cheip-helper" "$STAGE/usr/libexec/cheip/cheip-helper-core"
 install -m755 "$ROOT/system/cheip-voice" "$STAGE/usr/libexec/cheip-voice"
+install -m755 "$ROOT/devices/xiaomi-beryllium/files/msm-modem-uim-selection" "$STAGE/usr/libexec/msm-modem-uim-selection"
 
 install -m755 "$ROOT/system/portal/cheip-portal" "$STAGE/usr/libexec/cheip/cheip-portal"
 install -m644 "$ROOT/system/portal/cheip.portal" "$STAGE/usr/share/xdg-desktop-portal/portals/cheip.portal"

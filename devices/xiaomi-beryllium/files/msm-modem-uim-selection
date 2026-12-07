@@ -1,0 +1,80 @@
+#!/bin/sh
+set -u
+
+SIM_WAIT_TIME="${SIM_WAIT_TIME:-25}"
+QMICLI_MODEM=
+
+if command -v systemd-notify > /dev/null; then
+	trap "systemd-notify --ready 2>/dev/null || true" EXIT
+fi
+
+case "$(cat /sys/devices/soc0/machine 2>/dev/null || true)" in
+APQ*)
+	echo "Skipping SIM configuration on APQ SoC."
+	exit 0
+	;;
+esac
+
+if ! command -v qmicli > /dev/null 2>&1; then
+	echo "qmicli is not installed."
+	exit 0
+fi
+
+count=0
+while [ -z "$QMICLI_MODEM" ] && [ "$count" -lt "45" ]; do
+	if [ -e "/dev/modem" ]; then
+		QMICLI_MODEM="qmicli --silent -d /dev/modem"
+	elif [ -e "/dev/wwan0qmi0" ]; then
+		QMICLI_MODEM="qmicli --silent -d /dev/wwan0qmi0 --device-open-qmi"
+	elif qmicli --silent -pd qrtr://0 --uim-noop > /dev/null 2>&1; then
+		QMICLI_MODEM="qmicli --silent -pd qrtr://0"
+	fi
+	sleep 1
+	count=$((count+1))
+done
+
+if [ -z "$QMICLI_MODEM" ]; then
+	echo "No modem available after 45s."
+	exit 0
+fi
+
+ACTIVE_SLOT="1"
+if [ -f /etc/default/sim-slot ]; then
+	. /etc/default/sim-slot
+fi
+TARGET_SLOT="${ACTIVE_SLOT:-1}"
+
+echo "Configuring physical SIM slot $TARGET_SLOT -> logical slot 1"
+
+# Clear existing sessions and power-cycle logical slot 2 so only the selected
+# slot stays active (two active slots cause ModemManager PrimarySimSlot reprobe loops)
+$QMICLI_MODEM --uim-change-provisioning-session="activate=no,session-type=primary-gw-provisioning" >/dev/null 2>&1 || true
+$QMICLI_MODEM --uim-change-provisioning-session="slot=2,activate=no,session-type=secondary-gw-provisioning" >/dev/null 2>&1 || true
+$QMICLI_MODEM --uim-sim-power-off=2 >/dev/null 2>&1 || true
+$QMICLI_MODEM --uim-sim-power-on=2 >/dev/null 2>&1 || true
+
+# Map physical slot TARGET_SLOT to logical slot 1 and ensure logical slot 1 is powered on
+$QMICLI_MODEM --uim-switch-slot="$TARGET_SLOT" >/dev/null 2>&1 || true
+$QMICLI_MODEM --uim-sim-power-on=1 >/dev/null 2>&1 || true
+sleep 2
+
+# Wait for logical slot 1 (Slot [1]) to report present
+count=0
+QMI_CARDS=$($QMICLI_MODEM --uim-get-card-status 2>/dev/null || true)
+while ! printf "%s" "$QMI_CARDS" | grep -A3 "Slot \[1\]" | grep -Fq "Card state: 'present'" && [ "$count" -lt "$SIM_WAIT_TIME" ]; do
+	sleep 1
+	count=$((count+1))
+	QMI_CARDS=$($QMICLI_MODEM --uim-get-card-status 2>/dev/null || true)
+done
+
+AID=$(printf "%s" "$QMI_CARDS" | grep -A15 "Slot \[1\]" | grep "usim (2)" -m1 -A3 | tail -n1 | awk '{print $1}')
+if [ -z "$AID" ]; then
+	AID=$(printf "%s" "$QMI_CARDS" | grep "usim (2)" -m1 -A3 | tail -n1 | awk '{print $1}')
+fi
+
+if [ -n "$AID" ]; then
+	echo "Activating primary-gw session for AID $AID on logical slot 1 (physical $TARGET_SLOT)..."
+	$QMICLI_MODEM --uim-change-provisioning-session="slot=1,activate=yes,session-type=primary-gw-provisioning,aid=$AID" >/dev/null 2>&1 || true
+fi
+
+exit 0

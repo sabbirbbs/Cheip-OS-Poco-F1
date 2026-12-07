@@ -123,6 +123,9 @@ case "${1:-}" in
 				fi
 				systemctl stop ModemManager >/dev/null 2>&1 || true
 				qmicli --silent -pd qrtr://0 --uim-change-provisioning-session="activate=no,session-type=primary-gw-provisioning" >/dev/null 2>&1 || true
+				qmicli --silent -pd qrtr://0 --uim-change-provisioning-session="slot=2,activate=no,session-type=secondary-gw-provisioning" >/dev/null 2>&1 || true
+				qmicli --silent -pd qrtr://0 --uim-sim-power-off=2 >/dev/null 2>&1 || true
+				qmicli --silent -pd qrtr://0 --uim-sim-power-on=2 >/dev/null 2>&1 || true
 				qmicli --silent -pd qrtr://0 --uim-switch-slot="${2}" >/dev/null 2>&1 || true
 				qmicli --silent -pd qrtr://0 --uim-sim-power-on=1 >/dev/null 2>&1 || true
 				sleep 2
