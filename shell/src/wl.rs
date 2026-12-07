@@ -113,6 +113,8 @@ pub enum ToUi {
     Scene { id: u32, layers: Vec<Layer> },
     /// A new window (an app's main window)
     Opened { id: u32, app_id: String, title: String },
+    /// Client set or updated its xdg_toplevel app_id
+    AppId { id: u32, app_id: String },
     Title { id: u32, title: String },
     /// A new picture of the window: RGBA, premultiplied, w x h pixels, in
     /// the buffer type the shell's image takes (no copy on the UI side)
@@ -484,9 +486,13 @@ impl XdgShellHandler for State {
                 let old = std::mem::replace(&mut w.top, surface);
                 w.under.push(old);
                 w.dirty = true;
+                let wid = w.id;
                 let s = w.top.wl_surface().clone();
                 if let Some(k) = self.seat.get_keyboard() {
                     k.set_focus(self, Some(s), SERIAL_COUNTER.next_serial());
+                }
+                if std::env::var_os("CHEIP_WL_DEBUG").is_some() {
+                    eprintln!("wl: new_toplevel child for win {wid}");
                 }
                 return;
             }
@@ -497,6 +503,9 @@ impl XdgShellHandler for State {
             s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
         })
         .unwrap_or_default();
+        if std::env::var_os("CHEIP_WL_DEBUG").is_some() {
+            eprintln!("wl: new_toplevel id={id} app_id={app_id:?} size={}x{}", w, h);
+        }
         self.output.enter(surface.wl_surface());
         if let Some(k) = self.seat.get_keyboard() {
             k.set_focus(self, Some(surface.wl_surface().clone()), SERIAL_COUNTER.next_serial());
@@ -511,6 +520,13 @@ impl XdgShellHandler for State {
             s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
         })
         .unwrap_or_default();
+        let wid = self.wins.iter().find(|w| w.top == surface).map(|w| w.id);
+        if std::env::var_os("CHEIP_WL_DEBUG").is_some() {
+            eprintln!("wl: app_id_changed wid={wid:?} app_id={app_id:?}");
+        }
+        if let Some(id) = wid {
+            (self.ui)(ToUi::AppId { id, app_id: app_id.clone() });
+        }
         if app_id == "org.cheipos.web" && web_lowres() {
             with_states(surface.wl_surface(), |s| {
                 smithay::wayland::compositor::send_surface_state(surface.wl_surface(), s, 1, Transform::Normal);
@@ -656,8 +672,14 @@ impl DmabufHandler for State {
         &mut self.dmabuf
     }
     fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        let ok = dmabuf.num_planes() == 1 && (dmabuf.format().modifier == Modifier::Linear || GPU.load(Ordering::Relaxed));
+        if std::env::var_os("CHEIP_WL_DEBUG").is_some() {
+            let f = dmabuf.format();
+            let sz = dmabuf.size();
+            eprintln!("wl: dmabuf_imported {}x{} planes={} code={:?} mod={:?} gpu={} -> ok={}", sz.w, sz.h, dmabuf.num_planes(), f.code, f.modifier, GPU.load(Ordering::Relaxed), ok);
+        }
         // only single plane linear buffers: those the CPU can read
-        if dmabuf.num_planes() == 1 && (dmabuf.format().modifier == Modifier::Linear || GPU.load(Ordering::Relaxed)) {
+        if ok {
             let _ = notifier.successful::<State>();
         } else {
             notifier.failed();
@@ -1055,6 +1077,20 @@ impl State {
         if layout != self.last_layout {
             changed = true;
             self.last_layout = layout;
+        }
+        if std::env::var_os("CHEIP_WL_DEBUG").is_some() && changed {
+            let desc: Vec<String> = layers
+                .iter()
+                .map(|l| {
+                    let k = match &l.content {
+                        LayerContent::Keep => "keep".into(),
+                        LayerContent::Dma { w, h, fourcc, modifier, .. } => format!("dma({w}x{h},{fourcc:#x},{modifier:#x})"),
+                        LayerContent::Shm { w, h, damage, .. } => format!("shm({w}x{h},dmg={})", damage.len()),
+                    };
+                    format!("{}@{}x{}+{}+{}[{}]", l.key, l.w, l.h, l.x, l.y, k)
+                })
+                .collect();
+            eprintln!("wl: compose_scene id={id} layers={}", desc.join(","));
         }
         if !changed {
             return false;

@@ -267,21 +267,43 @@ fn android_launch(socket: String, pkg: String) {
             if opened {
                 return;
             }
-            let mut cmd = std::process::Command::new("waydroid");
-            if pkg == "waydroid" {
-                cmd.arg("show-full-ui");
-            } else {
-                cmd.args(["app", "launch", &pkg]);
+            let ok = run_waydroid_launch(&socket, &pkg);
+            if ok && HAS_WAYDROID.load(Ordering::Relaxed) {
+                if WAITING.with_pending(|p| p.as_deref() == Some(pkg.as_str())) {
+                    WAITING.set(None);
+                }
+                let p2 = pkg.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    WL.with(|w| {
+                        let mut w = w.borrow_mut();
+                        if w.pending.as_deref() == Some(p2.as_str()) {
+                            w.pending = None;
+                        }
+                    });
+                });
+                return;
             }
-            let _ = cmd
-                .env("WAYLAND_DISPLAY", &socket)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
             std::thread::sleep(std::time::Duration::from_secs(12));
         }
     });
+}
+
+static HAS_WAYDROID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn run_waydroid_launch(socket: &str, pkg: &str) -> bool {
+    let mut cmd = std::process::Command::new("waydroid");
+    if pkg == "waydroid" {
+        cmd.arg("show-full-ui");
+    } else {
+        cmd.args(["app", "launch", pkg]);
+    }
+    cmd.env("WAYLAND_DISPLAY", socket)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 /// The app being opened, readable from other threads (the launch retries)
@@ -339,6 +361,13 @@ pub fn start(ui: &AppWindow) {
     }
     let socket_now = h.as_ref().map(|h| h.socket.clone());
     WL.with(|w| w.borrow_mut().handle = h);
+    let sf = ui.window().scale_factor().max(
+        std::env::var("SLINT_SCALE_FACTOR").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(wl::SCALE as f32),
+    );
+    let sz = ui.window().size().to_logical(sf.max(1.0));
+    if sz.width > 100.0 && sz.height > 100.0 {
+        send(ToWl::Size { w: sz.width.round() as i32, h: (sz.height - 28.0).round() as i32 });
+    }
     if let Some(sock) = &socket_now {
         let sock = sock.clone();
         std::thread::spawn(move || {
@@ -420,63 +449,94 @@ fn send_shown(f: impl FnOnce(u32) -> ToWl) {
     }
 }
 
+fn assign_window(ui: &AppWindow, id: u32, app_id: &str, from_app_id: bool) {
+    let g = ui.global::<Shell>();
+    let mut show = false;
+    WL.with(|w| {
+        let mut w = w.borrow_mut();
+        let lower = app_id.to_lowercase();
+        // Waydroid sets app_id="Waydroid" right after new_toplevel; do not
+        // consume pending/WAITING on the initial empty app_id while opening
+        // Android, or early boot surfaces steal the pending package name.
+        if !from_app_id && lower.is_empty() && w.android_shown {
+            return;
+        }
+        let is_wd = lower == "waydroid" || lower.starts_with("waydroid.");
+        let app = APPS
+            .iter()
+            .find(|(_, _, a)| lower.contains(a))
+            .map(|(s, _, _)| s.to_string())
+            .or_else(|| if lower == "waydroid" { Some("waydroid".to_string()) } else { None })
+            .or_else(|| lower.strip_prefix("waydroid.").map(|p| p.to_string()))
+            .or_else(|| crate::linux_apps::matches_app_id(&lower))
+            // a window with no app_id while the browser was started
+            // in the background is the browser, not the app being
+            // opened (0.5.6: K-9 Mail showed the browser)
+            .or_else(|| if !from_app_id && lower.is_empty() { PRELOAD.lock().ok().and_then(|mut p| p.take()).map(|a| a.to_string()) } else { None })
+            .or_else(|| {
+                w.pending.clone().filter(|p| (!from_app_id && lower.is_empty()) || !p.contains('.') || lower.contains(&p.to_lowercase()))
+            });
+        if let Some(app) = app {
+            if std::env::var_os("CHEIP_WL_DEBUG").is_some() {
+                eprintln!(
+                    "ctl_wl: {} id={id} app_id={app_id:?} -> app={app:?} pending={:?} app_open={} get_app_id={:?} android_shown={}",
+                    if from_app_id { "AppId" } else { "Opened" },
+                    w.pending,
+                    g.get_app_open(),
+                    g.get_app_id(),
+                    w.android_shown
+                );
+            }
+            if from_app_id {
+                w.windows.retain(|_, v| *v != id);
+            }
+            if is_wd || !w.windows.contains_key(&app) {
+                w.windows.insert(app.clone(), id);
+            }
+            if app == "waydroid" {
+                HAS_WAYDROID.store(true, Ordering::Relaxed);
+            }
+            if app != "waydroid" && w.pending.as_deref() == Some(app.as_str()) {
+                w.pending = None;
+                WAITING.set(None);
+            }
+            if g.get_app_open() && (g.get_app_id().as_str() == app || (w.android_shown && is_wd)) {
+                if w.shown != Some(id) {
+                    if let Some(prev) = w.shown {
+                        if !w.android_stack.contains(&prev) {
+                            w.android_stack.push(prev);
+                        }
+                    }
+                    w.shown = Some(id);
+                    show = true;
+                }
+            }
+        } else if std::env::var_os("CHEIP_WL_DEBUG").is_some() {
+            eprintln!("ctl_wl: {} UNMATCHED id={id} app_id={app_id:?} pending={:?}", if from_app_id { "AppId" } else { "Opened" }, w.pending);
+        }
+    });
+    if show {
+        send(ToWl::Show(Some(id)));
+    } else if !from_app_id && WL.with(|w| w.borrow().windows.get("browser") == Some(&id)) {
+        // the browser in standby: paused once its window is up
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let _ = slint::invoke_from_event_loop(|| {
+                let Some(ui) = crate::controller::ui_handle() else { return };
+                let g = ui.global::<Shell>();
+                if !(g.get_app_open() && g.get_app_id().as_str() == "browser") {
+                    pause_app("browser", true);
+                }
+            });
+        });
+    }
+}
+
 fn on_event(ui: &AppWindow, ev: ToUi) {
     let g = ui.global::<Shell>();
     match ev {
-        ToUi::Opened { id, app_id, .. } => {
-            let mut show = false;
-            WL.with(|w| {
-                let mut w = w.borrow_mut();
-                // which shell app this window belongs to
-                let lower = app_id.to_lowercase();
-                let is_wd = lower == "waydroid" || lower.starts_with("waydroid.");
-                let app = APPS
-                    .iter()
-                    .find(|(_, _, a)| lower.contains(a))
-                    .map(|(s, _, _)| s.to_string())
-                    .or_else(|| if lower == "waydroid" { Some("waydroid".to_string()) } else { None })
-                    .or_else(|| lower.strip_prefix("waydroid.").map(|p| p.to_string()))
-                    .or_else(|| crate::linux_apps::matches_app_id(&lower))
-                    // a window with no app_id while the browser was started
-                    // in the background is the browser, not the app being
-                    // opened (0.5.6: K-9 Mail showed the browser)
-                    .or_else(|| if lower.is_empty() { PRELOAD.lock().ok().and_then(|mut p| p.take()).map(|a| a.to_string()) } else { None })
-                    .or_else(|| w.pending.clone().filter(|p| lower.is_empty() || !p.contains('.') || lower.contains(&p.to_lowercase())));
-                if let Some(app) = app {
-                    if is_wd || !w.windows.contains_key(&app) {
-                        w.windows.insert(app.clone(), id);
-                    }
-                    if w.pending.as_deref() == Some(app.as_str()) || (lower == "waydroid" && w.android_shown) {
-                        w.pending = None;
-                        WAITING.set(None);
-                    }
-                    if g.get_app_open() && (g.get_app_id().as_str() == app || (w.android_shown && is_wd)) {
-                        if let Some(prev) = w.shown {
-                            if prev != id && !w.android_stack.contains(&prev) {
-                                w.android_stack.push(prev);
-                            }
-                        }
-                        w.shown = Some(id);
-                        show = true;
-                    }
-                }
-            });
-            if show {
-                send(ToWl::Show(Some(id)));
-            } else if WL.with(|w| w.borrow().windows.get("browser") == Some(&id)) {
-                // the browser in standby: paused once its window is up
-                std::thread::spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_secs(4));
-                    let _ = slint::invoke_from_event_loop(|| {
-                        let Some(ui) = crate::controller::ui_handle() else { return };
-                        let g = ui.global::<Shell>();
-                        if !(g.get_app_open() && g.get_app_id().as_str() == "browser") {
-                            pause_app("browser", true);
-                        }
-                    });
-                });
-            }
-        }
+        ToUi::Opened { id, app_id, .. } => assign_window(ui, id, &app_id, false),
+        ToUi::AppId { id, app_id } => assign_window(ui, id, &app_id, true),
         ToUi::Scene { id, layers } => {
             let shown = WL.with(|x| x.borrow().shown);
             let visible = shown == Some(id) && g.get_app_open();
@@ -591,6 +651,9 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                 }
                 sc.old = std::mem::take(&mut sc.retire);
             });
+            if std::env::var_os("CHEIP_WL_DEBUG").is_some() && !same {
+                eprintln!("ctl_wl: Scene id={id} shown={shown:?} visible={visible} app_open={} out_layers={} failed={failed}", g.get_app_open(), out.len());
+            }
             if failed {
                 send(ToWl::Gpu(false));
             }
@@ -657,6 +720,7 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
             WL.with(|w| {
                 let mut w = w.borrow_mut();
                 w.windows.retain(|_, v| *v != id);
+                HAS_WAYDROID.store(w.windows.contains_key("waydroid"), Ordering::Relaxed);
                 w.android_stack.retain(|v| *v != id);
                 if w.shown == Some(id) {
                     while let Some(prev) = w.android_stack.pop() {
@@ -735,19 +799,22 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
         Some(id) => {
             pause_app(app, false);
             BG_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            WL.with(|w| w.borrow_mut().shown = Some(id));
+            WL.with(|w| {
+                let mut w = w.borrow_mut();
+                w.pending = None;
+                w.shown = Some(id);
+            });
+            WAITING.set(None);
             send(ToWl::Show(Some(id)));
             if android && app != "waydroid" {
                 let pkg = app.to_string();
                 let sock = socket.clone();
                 std::thread::spawn(move || {
-                    let _ = std::process::Command::new("waydroid")
-                        .args(["app", "launch", &pkg])
-                        .env("WAYLAND_DISPLAY", &sock)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status();
+                    let t = std::time::Instant::now();
+                    while !crate::system::android_booted() && t.elapsed() < std::time::Duration::from_secs(120) {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                    }
+                    let _ = run_waydroid_launch(&sock, &pkg);
                 });
             }
         }
@@ -1179,7 +1246,9 @@ static WAITING_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::
 pub fn stop_android_apps(pkgs: Vec<String>, sleep_android: bool) {
     std::thread::spawn(move || {
         for p in &pkgs {
-            crate::system::helper(&["android", "force-stop", p]);
+            if p != "waydroid" {
+                crate::system::helper(&["android", "force-stop", p]);
+            }
         }
         if sleep_android && !android_pending() && android_session() {
             android_sleep_empty();
