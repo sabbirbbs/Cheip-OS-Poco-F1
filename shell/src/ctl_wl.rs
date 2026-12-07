@@ -268,7 +268,7 @@ fn android_launch(socket: String, pkg: String) {
                 return;
             }
             let ok = run_waydroid_launch(&socket, &pkg);
-            if ok && HAS_WAYDROID.load(Ordering::Relaxed) {
+            if pkg == "waydroid" && ok && HAS_WAYDROID.load(Ordering::Relaxed) {
                 if WAITING.with_pending(|p| p.as_deref() == Some(pkg.as_str())) {
                     WAITING.set(None);
                 }
@@ -500,7 +500,8 @@ fn assign_window(ui: &AppWindow, id: u32, app_id: &str, from_app_id: bool) {
                 w.pending = None;
                 WAITING.set(None);
             }
-            if g.get_app_open() && (g.get_app_id().as_str() == app || (w.android_shown && is_wd)) {
+            let wait_pkg = app == "waydroid" && matches!(w.pending.as_deref(), Some(p) if p != "waydroid");
+            if !wait_pkg && g.get_app_open() && (g.get_app_id().as_str() == app || (w.android_shown && is_wd)) {
                 if w.shown != Some(id) {
                     if let Some(prev) = w.shown {
                         if !w.android_stack.contains(&prev) {
@@ -716,6 +717,7 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
         }
         ToUi::Closed { id } => {
             let mut was_shown = false;
+            let mut keep_open = false;
             let mut restore: Option<u32> = None;
             WL.with(|w| {
                 let mut w = w.borrow_mut();
@@ -732,13 +734,17 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                     }
                     w.shown = None;
                     was_shown = true;
+                    keep_open = w.pending.is_some();
                 }
             });
+            if std::env::var_os("CHEIP_WL_DEBUG").is_some() {
+                eprintln!("ctl_wl: Closed id={id} was_shown={was_shown} restore={restore:?} keep_open={keep_open}");
+            }
             if let Some(prev) = restore {
                 send(ToWl::Show(Some(prev)));
             } else if was_shown {
                 g.set_wl_has_frame(false);
-                if g.get_app_open() {
+                if g.get_app_open() && !keep_open && !android_pending() {
                     g.invoke_close_app();
                 }
             }
@@ -789,22 +795,24 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
     });
     ANDROID_SHOWN.store(android, std::sync::atomic::Ordering::Relaxed);
     g.set_wl_kb(false);
-    let (win, socket) = WL.with(|w| {
+    let (exact, win, socket) = WL.with(|w| {
         let w = w.borrow();
-        let win = w.windows.get(app).copied().or_else(|| if android { w.windows.get("waydroid").copied() } else { None });
-        (win, w.handle.as_ref().map(|h| h.socket.clone()))
+        let exact = w.windows.get(app).copied();
+        let win = exact.or_else(|| if android { w.windows.get("waydroid").copied() } else { None });
+        (exact.is_some(), win, w.handle.as_ref().map(|h| h.socket.clone()))
     });
     let Some(socket) = socket else { return };
     match win {
         Some(id) => {
             pause_app(app, false);
             BG_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let launching_pkg = android && app != "waydroid" && !exact;
             WL.with(|w| {
                 let mut w = w.borrow_mut();
-                w.pending = None;
+                w.pending = if launching_pkg { Some(app.to_string()) } else { None };
                 w.shown = Some(id);
             });
-            WAITING.set(None);
+            WAITING.set(if launching_pkg { Some(app.to_string()) } else { None });
             send(ToWl::Show(Some(id)));
             if android && app != "waydroid" {
                 let pkg = app.to_string();
@@ -815,6 +823,20 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
                         std::thread::sleep(std::time::Duration::from_secs(2));
                     }
                     let _ = run_waydroid_launch(&sock, &pkg);
+                    if launching_pkg {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        if WAITING.with_pending(|p| p.as_deref() == Some(pkg.as_str())) {
+                            WAITING.set(None);
+                        }
+                        let _ = slint::invoke_from_event_loop(move || {
+                            WL.with(|w| {
+                                let mut w = w.borrow_mut();
+                                if w.pending.as_deref() == Some(pkg.as_str()) {
+                                    w.pending = None;
+                                }
+                            });
+                        });
+                    }
                 });
             }
         }
@@ -1563,7 +1585,12 @@ mod gpu {
             (f.param)(0x0DE1, 0x2800, 0x2601); // MAG_FILTER LINEAR
             (f.param)(0x0DE1, 0x2802, 0x812F); // WRAP_S CLAMP_TO_EDGE
             (f.param)(0x0DE1, 0x2803, 0x812F); // WRAP_T
+            while (f.get_error)() != 0 {}
             (f.target)(0x0DE1, image);
+            let err = (f.get_error)();
+            if err != 0 && std::env::var_os("CHEIP_WL_DEBUG").is_some() {
+                eprintln!("ctl_wl: glEGLImageTargetTexture2DOES err={err:#x} w={w} h={h} fourcc={fourcc:#x} mod={modifier:#x}");
+            }
             (f.bind)(0x0DE1, bound as u32);
             (f.active)(active as u32);
             let Some(tex) = NonZeroU32::new(tex) else {

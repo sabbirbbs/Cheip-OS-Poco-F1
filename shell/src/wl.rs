@@ -50,7 +50,7 @@ use smithay::utils::{Logical, Point, Serial, Transform, SERIAL_COUNTER};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::dmabuf::{get_dmabuf, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::wayland::compositor::{
-    get_parent, with_states, with_surface_tree_downward, BufferAssignment, CompositorClientState, Damage,
+    get_parent, with_states, with_surface_tree_downward, with_surface_tree_upward, BufferAssignment, CompositorClientState, Damage,
     CompositorHandler, CompositorState, SubsurfaceCachedState, SurfaceAttributes, TraversalAction,
 };
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
@@ -778,7 +778,7 @@ fn surface_points(states: &smithay::wayland::compositor::SurfaceData, w: i32, h:
 /// CHEIP_WL_DEBUG: every surface of a window, where and how big
 fn debug_tree(surface: &WlSurface, off: Point<i32, Logical>) {
     let mut lines = Vec::new();
-    with_surface_tree_downward(
+    with_surface_tree_upward(
         surface,
         Point::<i32, Logical>::from((-off.x, -off.y)),
         |_, states, loc| {
@@ -811,7 +811,7 @@ fn debug_tree(surface: &WlSurface, off: Point<i32, Logical>) {
 
 /// Draw a surface tree into `out` (RGBA, ow x oh pixels) at `at` (points)
 fn paint_tree(surface: &WlSurface, at: Point<i32, Logical>, out: &mut [u8], ow: i32, oh: i32) {
-    with_surface_tree_downward(
+    with_surface_tree_upward(
         surface,
         at,
         |_, states, loc| {
@@ -983,7 +983,7 @@ impl State {
         // surfaces in drawing order with their place
         let mut list: Vec<(WlSurface, Point<i32, Logical>)> = Vec::new();
         for (root, at) in &roots {
-            with_surface_tree_downward(
+            with_surface_tree_upward(
                 root,
                 *at,
                 |_, states, loc| {
@@ -1085,7 +1085,14 @@ impl State {
                     let k = match &l.content {
                         LayerContent::Keep => "keep".into(),
                         LayerContent::Dma { w, h, fourcc, modifier, .. } => format!("dma({w}x{h},{fourcc:#x},{modifier:#x})"),
-                        LayerContent::Shm { w, h, damage, .. } => format!("shm({w}x{h},dmg={})", damage.len()),
+                        LayerContent::Shm { w, h, bgra, pixels, damage } => {
+                            let px4 = if *w * *h <= 4 {
+                                pixels.lock().ok().map(|p| p.iter().take(4).copied().collect::<Vec<u8>>()).unwrap_or_default()
+                            } else {
+                                Vec::new()
+                            };
+                            format!("shm({w}x{h},bgra={bgra},px={px4:?},dmg={})", damage.len())
+                        }
                     };
                     format!("{}@{}x{}+{}+{}[{}]", l.key, l.w, l.h, l.x, l.y, k)
                 })
