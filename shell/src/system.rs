@@ -808,42 +808,93 @@ pub fn android_booted() -> bool {
     false
 }
 
+static WIFI_RADIO_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_WIFI_TOGGLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WWAN_RADIO_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_WWAN_TOGGLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+pub fn wifi_toggle_recent() -> bool {
+    now_secs().saturating_sub(LAST_WIFI_TOGGLE.load(std::sync::atomic::Ordering::Relaxed)) < 8
+}
+
+pub fn wwan_toggle_recent() -> bool {
+    now_secs().saturating_sub(LAST_WWAN_TOGGLE.load(std::sync::atomic::Ordering::Relaxed)) < 10
+}
+
+pub fn wwan_connected() -> bool {
+    Command::new("nmcli")
+        .args(["-t", "-f", "TYPE", "connection", "show", "--active"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == "gsm"))
+        .unwrap_or(false)
+}
+
 pub fn radio(kind: &str, on: bool) {
     // NetworkManager per wifi e dati, rfkill per il bluetooth
     match kind {
         // off the UI thread: NetworkManager can take seconds to answer
         "wifi" => {
+            let gen = WIFI_RADIO_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            LAST_WIFI_TOGGLE.store(now_secs(), std::sync::atomic::Ordering::Relaxed);
             std::thread::spawn(move || {
                 run("nmcli", &["radio", "wifi", if on { "on" } else { "off" }]);
-                if on {
-                    wifi_autoconnect();
+                LAST_WIFI_TOGGLE.store(now_secs(), std::sync::atomic::Ordering::Relaxed);
+                if on && WIFI_RADIO_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen {
+                    wifi_autoconnect_gen(gen);
                 }
             });
         }
         "wwan" => {
+            let gen = WWAN_RADIO_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            LAST_WWAN_TOGGLE.store(now_secs(), std::sync::atomic::Ordering::Relaxed);
             std::thread::spawn(move || {
                 run("nmcli", &["radio", "wwan", "on"]);
+                if WWAN_RADIO_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                    return;
+                }
                 if on {
                     helper(&["modem-enable"]);
+                    if WWAN_RADIO_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                        return;
+                    }
                     let slot = std::fs::read_to_string("/etc/default/sim-slot").unwrap_or_default();
                     let con = if slot.contains("ACTIVE_SLOT=1") {
+                        run("nmcli", &["connection", "modify", "Grameenphone", "connection.autoconnect", "no"]);
                         Some("Teletalk")
                     } else if slot.contains("ACTIVE_SLOT=2") {
+                        run("nmcli", &["connection", "modify", "Teletalk", "connection.autoconnect", "no"]);
                         Some("Grameenphone")
                     } else {
                         None
                     };
                     if let Some(name) = con {
+                        run("nmcli", &["connection", "modify", name, "connection.autoconnect", "yes"]);
                         run("nmcli", &["connection", "up", name]);
                     } else {
                         crate::modem::ensure_data_connection();
+                        run("nmcli", &["connection", "modify", "Mobile data", "connection.autoconnect", "yes"]);
                         run("nmcli", &["connection", "up", "Mobile data"]);
                     }
                 } else {
                     for name in ["Teletalk", "Grameenphone", "Mobile data"] {
+                        run("nmcli", &["connection", "modify", name, "connection.autoconnect", "no"]);
                         run("nmcli", &["connection", "down", name]);
                     }
+                    if let Ok(o) = Command::new("nmcli").args(["-t", "-f", "UUID,TYPE", "connection", "show", "--active"]).output() {
+                        for line in String::from_utf8_lossy(&o.stdout).lines() {
+                            let f = split_terse(line);
+                            if f.len() >= 2 && f[1].trim() == "gsm" {
+                                run("nmcli", &["connection", "modify", &f[0], "connection.autoconnect", "no"]);
+                                run("nmcli", &["connection", "down", &f[0]]);
+                            }
+                        }
+                    }
                 }
+                LAST_WWAN_TOGGLE.store(now_secs(), std::sync::atomic::Ordering::Relaxed);
             });
         }
         "bluetooth" => {
@@ -947,7 +998,7 @@ pub fn bt_connected() -> bool {
 pub fn has_cell() -> bool {
     class_dirs("net").iter().any(|d| {
         let n = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        n.starts_with("rmnet") || n.starts_with("wwan")
+        n.starts_with("rmnet") || n.starts_with("wwan") || n.starts_with("qmapmux")
     })
 }
 
@@ -1166,7 +1217,7 @@ pub fn parse_wifi(s: &str) -> Vec<WifiNet> {
 
 /// After Wi-Fi is switched on: join the saved network with the strongest
 /// signal (NetworkManager alone picks the last used one, maybe out of range)
-pub fn wifi_autoconnect() {
+pub fn wifi_autoconnect_gen(gen: u64) {
     let out = |args: &[&str]| Command::new("nmcli").args(args).output()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     // Saved Wi-Fi profiles: uuid and the SSID they are for
@@ -1186,6 +1237,9 @@ pub fn wifi_autoconnect() {
     // The radio needs a moment after "on"; NM may join one by itself meanwhile
     for _ in 0..8 {
         std::thread::sleep(std::time::Duration::from_secs(2));
+        if WIFI_RADIO_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen || !wifi_on() {
+            return;
+        }
         if wifi_connected() {
             return;
         }
@@ -1193,7 +1247,9 @@ pub fn wifi_autoconnect() {
         let best = nets.iter().filter(|n| saved.iter().any(|(_, s)| *s == n.ssid)).max_by_key(|n| n.signal);
         if let Some(n) = best {
             if let Some((uuid, _)) = saved.iter().find(|(_, s)| *s == n.ssid) {
-                let _ = Command::new("nmcli").args(["con", "up", "uuid", uuid]).output();
+                if WIFI_RADIO_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen && wifi_on() {
+                    let _ = Command::new("nmcli").args(["con", "up", "uuid", uuid]).output();
+                }
                 return;
             }
         }

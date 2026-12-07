@@ -1098,9 +1098,11 @@ pub fn push_clock(ui: &AppWindow, now: NaiveDateTime) {
 pub struct Hw {
     pub battery: Option<(i32, bool)>,
     pub has_wifi: bool,
+    pub wifi_on: bool,
     pub wifi_connected: bool,
     pub wifi_level: i32,
     pub has_cell: bool,
+    pub wwan_connected: bool,
     pub bt_connected: bool,
     pub diag: String,
     pub mem: (i32, i32),
@@ -1113,8 +1115,8 @@ pub struct Hw {
 }
 
 static HW: std::sync::Mutex<Option<Hw>> = std::sync::Mutex::new(None);
-type Slow = (Option<(bool, String)>, Option<crate::modem::Status>);
-static SLOW: std::sync::Mutex<Slow> = std::sync::Mutex::new((None, None));
+type Slow = (Option<(bool, String)>, Option<crate::modem::Status>, Option<bool>);
+static SLOW: std::sync::Mutex<Slow> = std::sync::Mutex::new((None, None, None));
 static WEATHER_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WEATHER_CITY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -1173,15 +1175,18 @@ fn read_hw(last_ticks: &mut Option<u64>, secs: f32, waydroid_tick: bool, prev: &
     let _ = (waydroid_tick, prev);
     // Slow probes (waydroid is a Python program, mmcli can wait on D-Bus) live
     // in their own thread: battery and the rest never wait for them
-    let (android, modem) = SLOW.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (android, modem, wwan_opt) = SLOW.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let android = android.unwrap_or((false, "Checking".into()));
     let mem_android = if android.0 { sys::android_memory().min(used) } else { 0 };
+    let wifi_connected = sys::wifi_connected();
     Hw {
         battery: smooth_battery(sys::battery()),
         has_wifi: sys::has_wifi(),
-        wifi_connected: sys::wifi_connected(),
-        wifi_level: if sys::wifi_connected() { sys::wifi_level() } else { 0 },
+        wifi_on: wifi_connected || sys::wifi_on(),
+        wifi_connected,
+        wifi_level: if wifi_connected { sys::wifi_level() } else { 0 },
         has_cell: sys::has_cell(),
+        wwan_connected: wwan_opt.unwrap_or(false),
         bt_connected: sys::bt_connected(),
         diag: sys::diag_line(cpu),
         mem: (used, total),
@@ -1346,6 +1351,9 @@ pub fn start_hw_thread() {
     let _ = std::thread::Builder::new().name("modem".into()).spawn(|| loop {
         if let Ok(modem) = std::panic::catch_unwind(crate::modem::status) {
             SLOW.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(modem);
+        }
+        if let Ok(wwan) = std::panic::catch_unwind(sys::wwan_connected) {
+            SLOW.lock().unwrap_or_else(|e| e.into_inner()).2 = Some(wwan);
         }
         std::thread::sleep(std::time::Duration::from_secs(6));
     });
@@ -1742,15 +1750,28 @@ fn push_hw(ui: &AppWindow) {
     }
     s.set_wifi_connected(hw.has_wifi && hw.wifi_connected);
     s.set_wifi_level(hw.wifi_level);
-    // wlan0 shows up after the shell starts (firmware loads late): the Wi-Fi
-    // toggle was read as off at start and the status icon stayed hidden
-    // even when connected. A connected radio is an enabled radio
-    if hw.has_wifi && hw.wifi_connected && !s.get_wifi_on() {
-        if let Some(st) = shared() {
-            if let Ok(mut st) = st.try_borrow_mut() {
+    // Keep Wi-Fi and Mobile Data UI toggles synchronized with NetworkManager.
+    if let Some(st) = shared() {
+        if let Ok(mut st) = st.try_borrow_mut() {
+            let mut changed = false;
+            if hw.has_wifi && !sys::wifi_toggle_recent() {
                 if let Some(t) = st.toggles.iter_mut().find(|t| t.id == "wifi") {
-                    t.on = true;
+                    if t.on != hw.wifi_on {
+                        t.on = hw.wifi_on;
+                        changed = true;
+                    }
                 }
+            }
+            let modem_up = hw.modem.as_ref().map(|m| m.present).unwrap_or(false);
+            if hw.has_cell && modem_up && !sys::wwan_toggle_recent() {
+                if let Some(t) = st.toggles.iter_mut().find(|t| t.id == "dati") {
+                    if t.on != hw.wwan_connected {
+                        t.on = hw.wwan_connected;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
                 push_toggles(ui, &st);
             }
         }
