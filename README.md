@@ -3,8 +3,8 @@
 </p>
 
 > **Xiaomi Poco F1 (`xiaomi-beryllium`) Community Port:** [`sabbirbbs/Cheip-OS-Poco-F1`](https://github.com/sabbirbbs/Cheip-OS-Poco-F1)  
-> Full port of **Cheip OS** onto **Xiaomi Poco F1 (`aarch64`, Snapdragon 845)** running postmarketOS (`systemd`) — including Skia OpenGL (`1080×2246 @ 3x`), Rear Camera (`Snapshot` + Portal), Wi-Fi, Bluetooth, PipeWire Call/Speaker/Mic audio, Cellular LTE, Interactive USSD menus, Dual-SIM switching, SDSP Sensors, and Waydroid `arm64` support.  
-> **See the complete Poco F1 Build, Display Panel (Stock vs Replaced), & Flash Guide:** [`devices/xiaomi-beryllium/README.md`](devices/xiaomi-beryllium/README.md)
+> Full port of **Cheip OS** onto **Xiaomi Poco F1 (`aarch64`, Snapdragon 845)** running postmarketOS (`systemd`) — including Skia OpenGL (`1080×2246 @ 3x`), Rear Camera (`Snapshot` + Portal), Wi-Fi & Bluetooth persistence, PipeWire/PulseAudio Voice Call Mic/Speaker/Earpiece audio, Cellular LTE, Interactive USSD menus, Dual-SIM persistence & quick switch, Bengali fonts, SDSP Sensors, single-window Waydroid `arm64`, and a one-tap **Cheip OS ↔ Phosh UI** desktop toggle shortcut.  
+> **See the complete Poco F1 Build, Display Panel (Stock vs Replaced), UI Toggle, & Flash Guide:** [`devices/xiaomi-beryllium/README.md`](devices/xiaomi-beryllium/README.md)
 >
 > **Upstream Project & Original Author:** Created by **Cheip Studio** at [`cheipstudio-cmyk/cheip-os`](https://github.com/cheipstudio-cmyk/cheip-os) under [**GPL-3.0-or-later**](LICENSE).
 

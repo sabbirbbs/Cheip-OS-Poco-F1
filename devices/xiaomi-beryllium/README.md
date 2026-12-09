@@ -22,7 +22,8 @@ Port of [**Cheip OS**](https://github.com/cheipstudio-cmyk/cheip-os) (by [Cheip 
 | **Front Camera** | Not available | `cci@ac4a000/i2c-bus@1` and front sensor driver are not wired in mainline SDM845 DT yet |
 | **Sensors** | Working | Accelerometer (auto-rotate) & Ambient Light (adaptive brightness) via `iio-sensor-proxy` + Polkit |
 | **USB Networking / SSH** | Working | RNDIS `usb0` (`172.16.42.1`) |
-| **Android Apps (Waydroid)** | Supported | Kernel binder/PSI ready; requires `waydroid init` (`waydroid_arm64` VANILLA/MAINLINE) once online |
+| **UI Engine Toggle** | Working | One-tap switch between **Cheip OS** (`Phosh UI` icon) and stock **Phosh** (`Cheip OS` icon) |
+| **Android Apps (Waydroid)** | Working | Single-window compositor integration, on-screen keyboard toggle, & `waydroid_arm64` setup |
 
 ---
 
@@ -47,14 +48,38 @@ Poco F1 phones exist with both original factory panels and aftermarket replaceme
 
 ---
 
+## Dual-Boot & `/boot` Safety
+
+- `deploy.sh` and `cheip-helper` only modify Cheip OS userspace files on the **Linux root filesystem**.
+- Kernel images, initramfs, DTBs, `/boot`, and Android / dual-boot partitions (`triboot`, etc.) are **never touched**, so existing dual-boot setups remain completely intact.
+
+---
+
+## Switching Between Cheip OS and Stock Phosh UI
+
+Cheip OS runs on top of your existing postmarketOS installation without removing **Phosh** or **greetd/phrog**. You can switch freely between the two UI engines at any time (and the chosen UI persists across reboots):
+
+- **From Cheip OS → Phosh:** Tap **Phosh UI** on the Cheip OS home screen.
+- **From Phosh → Cheip OS:** Open **Cheip OS** in the Phosh app drawer (`/usr/share/applications/cheip-switch-ui.desktop`).
+- **From SSH / terminal:**
+  ```sh
+  sudo /usr/libexec/cheip/cheip-helper switch-ui phosh   # switch to Phosh
+  sudo /usr/libexec/cheip/cheip-helper switch-ui cheip   # switch back to Cheip OS
+  sudo /usr/libexec/cheip/cheip-helper switch-ui status  # show active UI (cheip or phosh)
+  ```
+
+`switch-ui` runs in a detached systemd unit (`cheip-ui-switch`) and cleanly stops Waydroid, switches between `cheip-pulseaudio` and `pipewire-pulse`, restores/enables stock `xdg-desktop-portal` units and GTK headerbar buttons (`gtk-decoration-layout`), switches VTs (`tty1` ↔ `tty7`), and enables the selected display manager (`cheip-shell.service` ↔ `greetd.service`).
+
+---
+
 ## Summary of Poco F1 Porting & Fixes
 
 - **Skia OpenGL + `3x` Scaling:** Runs on Adreno 630 mainline DRM/KMS (`SLINT_BACKEND=linuxkms-skia-opengl`, `SLINT_SCALE_FACTOR=3`), with dynamic `wl_output` scale matching `1080×2246`.
 - **Rear Camera (`Snapshot` + Portal):** Configured `cheip-portals.conf` (`default=gtk;`, `FileChooser=cheip;`), systemd user portal overrides (`xdg-desktop-portal` / `xdg-desktop-portal-gtk` outside `graphical-session.target`), Cairo renderer for `snapshot`, and PipeWire `PermissionStore` camera permission.
-- **PipeWire / `q6voiced` Audio:** Defaults `alsa_card.platform-sound` to Speaker output and adds `pactl` card-profile routing (`Speaker` vs `Earpiece`) and mic mute in `voice.rs`.
-- **Cellular, Interactive USSD, & Wi-Fi:** Keeps `ModemManager` enabled when mobile data is toggled off (so calls/SMS stay live), adds async multi-step USSD menu handling (`*121#` → `1, 2, 3…`), moves `mmcli` call/SMS polling off the UI thread, and connects WPA/WPA2 Wi-Fi through `cheip-helper` stdin so passwords never touch `/proc/cmdline`.
+- **Voice Call Audio & `q6voiced`:** Configures `alsa_card.platform-sound` (`Voice Call (Headphones, Mic, Speaker)`), unlocks Mic TX mute (`ADC1 Switch`, `ADC2 Switch`, `DEC1 MUX`), and handles Speaker vs Earpiece routing + mic mute in `voice.rs`.
+- **Cellular, SIM Persistence, Interactive USSD, & Wi-Fi:** Keeps `ModemManager` enabled when mobile data is toggled off, persists active SIM slot (`msm-modem-uim-selection` + Teletalk/Grameenphone quick-switch icons), persists Wi-Fi/Bluetooth/Mobile Data state across reboots, adds async multi-step USSD menu handling (`*121#` → `1, 2, 3…`), fixes NetworkManager `dnsmasq` IPv4/IPv6 filter delays, and writes WPA/WPA2 Wi-Fi profiles via `cheip-helper` stdin.
+- **Bengali Script & Waydroid `arm64`:** Ships `99-cheip-bengali.conf` (`Noto Sans Bengali`), fixes black-screen subsurface/app_id compositing in `ctl_wl.rs` for single-window Waydroid apps, and integrates keyboard toggle + back navigation.
 - **Qualcomm SDSP Sensors:** Adds Polkit rule `50-cheip-sensors.rules` and `iio-sensor-proxy` support for Auto-Rotate and Adaptive Brightness.
-- **Waydroid `arm64`:** Ships `waydroid-container.service` and `waydroid_arm64` (`VANILLA` + `MAINLINE`) setup in `cheip-helper`.
 
 ---
 
@@ -67,7 +92,7 @@ Poco F1 phones exist with both original factory panels and aftermarket replaceme
    ```sh
    sudo apk add snapshot gst-plugins-good gst-plugins-bad pipewire-spa-libcamera \
        xdg-desktop-portal xdg-desktop-portal-gtk waydroid mupdf-tools yt-dlp nodejs \
-       iio-sensor-proxy dbus-x11
+       iio-sensor-proxy dbus-x11 font-noto-bengali
    ```
 
 ---
@@ -94,7 +119,7 @@ rustup target add aarch64-unknown-linux-musl
 *(Creates `.build/sysroot-aarch64` on first run and outputs stripped `dist-beryllium/cheip-shell` and `dist-beryllium/cheip-gpuflip`.)*
 
 ### 4. Deploy to the phone over USB
-`deploy.sh` stages only Cheip OS binaries, portal configs, polkit rules, and systemd units onto the phone's Linux rootfs without modifying `/boot` or existing directory ownership:
+`deploy.sh` stages only Cheip OS binaries, portal configs, polkit rules, desktop entries, and systemd units onto the phone's Linux rootfs without modifying `/boot` or existing directory ownership:
 ```sh
 ./devices/xiaomi-beryllium/deploy.sh user@172.16.42.1
 ```
@@ -103,14 +128,12 @@ rustup target add aarch64-unknown-linux-musl
 SSH into the phone (`ssh user@172.16.42.1`) and run:
 ```sh
 sudo loginctl enable-linger user
-sudo systemctl disable greetd.service
-sudo systemctl enable --now cheip-shell.service
+sudo /usr/libexec/cheip/cheip-helper switch-ui cheip
 ```
 
-To revert back to Phosh at any time:
+To revert back to Phosh at any time, tap **Phosh UI** on the home screen or run:
 ```sh
-sudo systemctl disable --now cheip-shell.service
-sudo systemctl enable --now greetd.service
+sudo /usr/libexec/cheip/cheip-helper switch-ui phosh
 ```
 
 ---
@@ -130,11 +153,16 @@ sudo systemctl enable --now greetd.service
 - [`install.json`](install.json) — Structured install metadata ([`docs/OFFICIAL-PORTS.md`](../../docs/OFFICIAL-PORTS.md)).
 - [`deploy.sh`](deploy.sh) — Safe rootfs-only deployment script.
 - [`files/cheip-shell.service`](files/cheip-shell.service) — Systemd service unit for `cheip-shell`.
-- [`files/cheip-pre-beryllium`](files/cheip-pre-beryllium) — Root pre-start script (DRM, input, backlight, WWAN/ModemManager auto-enable).
+- [`files/cheip-pre-beryllium`](files/cheip-pre-beryllium) — Root pre-start script (DRM, input, backlight, WWAN/ModemManager auto-enable, voice mic TX unmute).
 - [`files/cheip-session-beryllium`](files/cheip-session-beryllium) — Session environment (`linuxkms-skia-opengl`, `SLINT_SCALE_FACTOR=3`, PulseAudio Speaker profile, portal environment).
-- [`files/cheip-helper-beryllium`](files/cheip-helper-beryllium) — Privileged helper wrapper (Wi-Fi keyfile writer, SIM slot switching, Waydroid `arm64`, systemd power control).
+- [`files/cheip-helper-beryllium`](files/cheip-helper-beryllium) — Privileged helper wrapper (Wi-Fi keyfile writer, SIM slot switching, Waydroid `arm64`, UI engine switcher, systemd power control).
+- [`files/cheip-switch-ui.desktop`](files/cheip-switch-ui.desktop) — Phosh app-drawer desktop shortcut to switch back to Cheip OS.
 - [`files/50-cheip-sensors.rules`](files/50-cheip-sensors.rules) — Polkit rule granting `iio-sensor-proxy` access.
 - [`files/90-cheip-beryllium.rules`](files/90-cheip-beryllium.rules) — udev backlight/LED group permissions.
+- [`files/99-cheip-wifi.conf`](files/99-cheip-wifi.conf) & [`files/50-dns-filter-disable.sh`](files/50-dns-filter-disable.sh) — Wi-Fi power-save & `dnsmasq` IPv4/IPv6 filter fixes.
+- [`files/99-cheip-bengali.conf`](files/99-cheip-bengali.conf) — Fontconfig setup for Bengali (`Noto Sans Bengali`).
+- [`files/52_waydroid.nft`](files/52_waydroid.nft) — nftables forwarding rules for Waydroid networking.
 - [`files/cheip-sudoers`](files/cheip-sudoers) — NOPASSWD rule restricted to `/usr/libexec/cheip/cheip-helper`.
 - [`files/xdg-desktop-portal.service`](files/xdg-desktop-portal.service) & [`files/xdg-desktop-portal-gtk.service`](files/xdg-desktop-portal-gtk.service) — User portal service units for Camera (`Snapshot`) access.
 - [`files/waydroid-container.service`](files/waydroid-container.service) — Systemd service for `id.waydro.Container`.
+- [`files/msm-modem-uim-selection`](files/msm-modem-uim-selection) — Persistent SIM slot selection helper.

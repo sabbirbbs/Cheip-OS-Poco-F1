@@ -130,7 +130,7 @@ pub fn when(ts: i64, now: NaiveDateTime) -> String {
 }
 
 /// App di sistema: (id, nome, nel dock)
-pub const SYSTEM_APPS: [(&str, &str, bool); 20] = [
+pub const SYSTEM_APPS: [(&str, &str, bool); 21] = [
     ("phone", "Phone", true),
     ("messages", "Messages", true),
     ("browser", "Browser", true),
@@ -151,6 +151,7 @@ pub const SYSTEM_APPS: [(&str, &str, bool); 20] = [
     ("mail", "Mail", false),
     ("sim-teletalk", "Teletalk", false),
     ("sim-grameenphone", "Grameenphone", false),
+    ("switch-phosh", "Phosh UI", false),
 ];
 
 /// Cheip apps that start out of the home: installed from the Store
@@ -158,7 +159,7 @@ pub const OPTIONAL_APPS: [&str; 5] = ["music", "radio", "weather", "2048", "towe
 
 /// System apps that stay (no "Uninstall"): calls, texts, the clock and
 /// alarms, plus Settings and the Store (without them nothing could be put back)
-pub const FIXED_APPS: [&str; 8] = ["phone", "messages", "clock", "settings", "store", "detox", "sim-teletalk", "sim-grameenphone"];
+pub const FIXED_APPS: [&str; 9] = ["phone", "messages", "clock", "settings", "store", "detox", "sim-teletalk", "sim-grameenphone", "switch-phosh"];
 
 /// An uninstalled app leaves nothing behind: its data and settings go with it
 pub fn wipe_app_data(d: &mut crate::store::Data, id: &str) {
@@ -229,6 +230,7 @@ pub fn glyph(ui: &AppWindow, id: &str) -> SharedString {
         "radio" => i.get_app_radio(),
         "mail" => i.get_app_mail(),
         "sim-teletalk" | "sim-grameenphone" => i.get_signal_f(),
+        "switch-phosh" => i.get_devices_f(),
         "linux.amberol" => i.get_music_f(),
         "linux.foliate" => i.get_doc_f(),
         "linux.tuba" => i.get_message_f(),
@@ -3151,6 +3153,23 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                     toast_any(&format!("{label} active"));
                 } else {
                     toast_any(&format!("Failed to switch to {label}"));
+                }
+            });
+            return;
+        }
+        if id == "switch-phosh" {
+            drop(s);
+            static UI_SWITCH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if UI_SWITCH_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                toast_any("UI switch already in progress");
+                return;
+            }
+            toast_any("Switching to Phosh UI...");
+            std::thread::spawn(move || {
+                let ok = sys::helper(&["switch-ui", "phosh"]);
+                UI_SWITCH_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                if !ok {
+                    toast_any("Failed to switch to Phosh UI");
                 }
             });
             return;

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Cheip OS
+GenericName=UI Switcher
+Comment=Switch UI from Phosh back to Cheip OS
+Exec=sudo /usr/libexec/cheip/cheip-helper switch-ui cheip
+Icon=preferences-desktop-display
+Terminal=false
+Categories=System;
+OnlyShowIn=Phosh;GNOME;

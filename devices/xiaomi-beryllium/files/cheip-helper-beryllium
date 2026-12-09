@@ -242,6 +242,102 @@ case "${1:-}" in
 				;;
 		esac
 		;;
+	switch-ui)
+		TARGET="${2:-toggle}"
+		case "$TARGET" in
+			status)
+				if systemctl is-active -q cheip-shell.service; then
+					echo cheip
+				elif systemctl is-active -q greetd.service || systemctl is-enabled -q greetd.service; then
+					echo phosh
+				else
+					echo cheip
+				fi
+				exit 0
+				;;
+			toggle)
+				if systemctl is-active -q cheip-shell.service || systemctl is-enabled -q cheip-shell.service; then
+					TARGET=phosh
+				else
+					TARGET=cheip
+				fi
+				;;
+			phosh|cheip) ;;
+			*)
+				echo "usage: switch-ui phosh|cheip|toggle|status" >&2
+				exit 2
+				;;
+		esac
+		if systemctl is-active -q cheip-ui-switch.service; then
+			exit 0
+		fi
+		systemctl reset-failed cheip-ui-switch.service >/dev/null 2>&1 || true
+		exec systemd-run --unit=cheip-ui-switch --collect --quiet /usr/libexec/cheip/cheip-helper switch-ui-worker "$TARGET"
+		;;
+	switch-ui-worker)
+		TARGET="${2:-}"
+		LOCK="/run/cheip-ui-switch.lockdir"
+		mkdir "$LOCK" 2>/dev/null || exit 0
+		trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+		stop_user_pulseaudio() {
+			systemctl --user -M user@ stop cheip-pulseaudio.service pulseaudio.service pipewire-pulse.service pipewire-pulse.socket >/dev/null 2>&1 || true
+			pkill -u user -x pulseaudio >/dev/null 2>&1 || true
+			pkill -u user -x pipewire-pulse >/dev/null 2>&1 || true
+			sleep 0.3
+			pkill -9 -u user -x pulseaudio >/dev/null 2>&1 || true
+			rm -f /run/user/10000/pulse/native /run/user/10000/pulse/pid 2>/dev/null || true
+		}
+		sleep 0.3
+		case "$TARGET" in
+			phosh)
+				systemctl stop waydroid-container.service >/dev/null 2>&1 || true
+				systemctl disable cheip-shell.service >/dev/null 2>&1 || true
+				systemctl stop cheip-shell.service >/dev/null 2>&1 || true
+				stop_user_pulseaudio
+				systemctl --user -M user@ stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service >/dev/null 2>&1 || true
+				pkill -u user -f cheip-portal >/dev/null 2>&1 || true
+				mkdir -p /etc/systemd/user/.cheip-disabled
+				for u in xdg-desktop-portal.service xdg-desktop-portal-gtk.service; do
+					if [ -f "/etc/systemd/user/$u" ]; then
+						mv -f "/etc/systemd/user/$u" "/etc/systemd/user/.cheip-disabled/$u"
+					fi
+				done
+				systemctl --user -M user@ unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP PULSE_SERVER NO_AT_BRIDGE GTK_A11Y >/dev/null 2>&1 || true
+				systemctl --user -M user@ daemon-reload >/dev/null 2>&1 || true
+				for v in 3.0 4.0; do
+					f="/home/user/.config/gtk-$v/settings.ini"
+					[ -f "$f" ] && sed -i '/^gtk-decoration-layout=/d' "$f" || true
+				done
+				systemctl --user -M user@ start pipewire.socket wireplumber.service >/dev/null 2>&1 || true
+				systemctl enable greetd.service >/dev/null 2>&1 || true
+				chvt 7 >/dev/null 2>&1 || true
+				systemctl start greetd.service
+				;;
+			cheip)
+				systemctl stop waydroid-container.service >/dev/null 2>&1 || true
+				systemctl disable greetd.service >/dev/null 2>&1 || true
+				systemctl stop greetd.service >/dev/null 2>&1 || true
+				loginctl terminate-user greetd >/dev/null 2>&1 || true
+				for u in xdg-desktop-portal.service xdg-desktop-portal-gtk.service; do
+					if [ -f "/etc/systemd/user/.cheip-disabled/$u" ]; then
+						mv -f "/etc/systemd/user/.cheip-disabled/$u" "/etc/systemd/user/$u"
+					fi
+				done
+				stop_user_pulseaudio
+				systemctl --user -M user@ stop wireplumber.service xdg-desktop-portal.service xdg-desktop-portal-gtk.service xdg-desktop-portal-phosh.service xdg-desktop-portal-phrosh.service xdg-desktop-portal-wlr.service >/dev/null 2>&1 || true
+				systemctl --user -M user@ unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP PULSE_SERVER DISPLAY >/dev/null 2>&1 || true
+				systemctl --user -M user@ daemon-reload >/dev/null 2>&1 || true
+				systemctl enable cheip-shell.service >/dev/null 2>&1 || true
+				chvt 1 >/dev/null 2>&1 || true
+				systemctl start cheip-shell.service
+				;;
+			*)
+				echo "usage: switch-ui-worker phosh|cheip" >&2
+				exit 2
+				;;
+		esac
+		exit 0
+		;;
 	*)
 		exec /usr/libexec/cheip/cheip-helper-core "$@"
 		;;

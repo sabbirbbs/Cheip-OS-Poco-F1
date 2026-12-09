@@ -14,9 +14,16 @@ elif command -v dbus-daemon >/dev/null; then
 	dbus-daemon --session --fork --nopidfile --address="$DBUS_SESSION_BUS_ADDRESS" >/dev/null 2>&1
 fi
 
+if [ ! -S "$XDG_RUNTIME_DIR/pulse/native" ] && command -v pulseaudio >/dev/null && pulseaudio --check >/dev/null 2>&1; then
+	systemctl --user stop cheip-pulseaudio.service pulseaudio.service >/dev/null 2>&1 || true
+	pulseaudio -k >/dev/null 2>&1 || pkill -u "$UID_NUM" -x pulseaudio >/dev/null 2>&1 || true
+	sleep 0.3
+fi
 if command -v systemctl >/dev/null && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+	systemctl --user stop pipewire-pulse.service pipewire-pulse.socket >/dev/null 2>&1 || true
 	systemctl --user start pipewire.service >/dev/null 2>&1 || true
 	if command -v pulseaudio >/dev/null && ! pulseaudio --check >/dev/null 2>&1; then
+		[ -S "$XDG_RUNTIME_DIR/pulse/native" ] || rm -f "$XDG_RUNTIME_DIR/pulse/native" 2>/dev/null || true
 		systemd-run --user --unit=cheip-pulseaudio pulseaudio --daemonize=no --exit-idle-time=-1 >/dev/null 2>&1 || \
 			pulseaudio --start --exit-idle-time=-1 >/dev/null 2>&1 || true
 	fi

@@ -18,5 +18,6 @@
   "radio": {"version": "1.0", "about": "Live radio from all over the world and podcasts, played in the background.", "new": "First version."},
   "mail": {"version": "1.0", "about": "Your mailbox: Gmail, iCloud, Yahoo, Libero and any IMAP mailbox. It talks only to your mail server, only while it is open.", "new": "First version."},
   "sim-teletalk": {"version": "1.0", "about": "Switch active modem slot to Teletalk (SIM 1).", "new": "First version."},
-  "sim-grameenphone": {"version": "1.0", "about": "Switch active modem slot to Grameenphone (SIM 2).", "new": "First version."}
+  "sim-grameenphone": {"version": "1.0", "about": "Switch active modem slot to Grameenphone (SIM 2).", "new": "First version."},
+  "switch-phosh": {"version": "1.0", "about": "Switch desktop UI engine between Cheip OS and stock postmarketOS Phosh.", "new": "First version."}
 }
